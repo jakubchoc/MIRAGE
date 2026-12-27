@@ -123,6 +123,40 @@ class HoldTests(ActuatorCase):
         self.actuator.apply([attack, wandering(1300, NOW, 3.0)])
         self.assertEqual(self.decoyed(), [])
 
+    def softened(self, stance: Stance, count: int = 80, awaiting=None) -> Incident:
+        """The same client a while later: waiting has made him slow, so he scores lower."""
+        requests = _requests(ATTACKER, NOW - 30) + [
+            replace(request, timestamp=NOW + index * 5.0, fake=FakeNote(5.0), enforced="decoy")
+            for index, request in enumerate(_requests(ATTACKER, NOW, count))]
+        incident = _hostile(stance=stance, requests=requests)
+        return replace(incident, response=replace(incident.response, awaiting=awaiting))
+
+    def test_a_score_that_our_own_waiting_brought_down_does_not_let_him_out(self):
+        for stance in (Stance.SLOW, Stance.WARN):
+            self.setUp()
+            self.actuator.apply([_hostile(stance=Stance.DECOY)])
+            for later in (170.0, 400.0, HOLD_SECONDS + 60):
+                self.clock.now = NOW + later
+                self.actuator.apply([self.softened(stance, int(later // 5))])
+                self.assertEqual(self.decoyed(), [ATTACKER], (stance, later))
+
+    def test_but_it_still_ends(self):
+        self.actuator.apply([_hostile(stance=Stance.DECOY)])
+        for later in range(60, int(MAX_CHASE_SECONDS) + 120, 60):
+            self.clock.now = NOW + later
+            self.actuator.apply([self.softened(Stance.WARN, later // 5)])
+        self.assertEqual(self.decoyed(), [])
+
+    def test_and_the_operator_who_is_asked_again_has_the_last_word(self):
+        self.actuator.apply([_hostile(stance=Stance.DECOY)])
+        self.clock.now = NOW + 170
+        self.actuator.apply([self.softened(Stance.WARN, 30, awaiting=Stance.DECOY)])
+        self.assertEqual(self.decoyed(), [])
+        self.actuator.apply([_hostile(stance=Stance.DECOY, start=self.clock.now - 10)])
+        self.actuator.release(ATTACKER)
+        self.actuator.apply([self.softened(Stance.WARN, 30)])
+        self.assertEqual(self.decoyed(), [])
+
     def test_a_person_sent_there_by_mistake_is_out_when_the_hold_ends(self):
         attack = _hostile(stance=Stance.DECOY)
         self.actuator.apply([attack])

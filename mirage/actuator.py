@@ -50,13 +50,13 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 
 from .directives import CAN_DECOY, CAN_SLOW, HOLD_MARKS, DirectiveStore, Kind, normalize_client
 from .response import Stance
-from .visits import visits
+from .visits import Visit, visits
 
 if TYPE_CHECKING:
     from .incident import Incident
@@ -132,7 +132,7 @@ class Actuator:
         self._lead_in = lead_in_seconds
         self._clock = clock
         self._issued: set[str] = set()
-        self._sent_to_fake: set[str] = set()
+        self._sent_to_fake: dict[str, _Span] = {}       # address -> what he was sent there for
         with store.session() as db:
             db.execute("CREATE TABLE IF NOT EXISTS decoy_releases (address TEXT PRIMARY KEY, until REAL NOT NULL)")
         self._outcomes: dict[tuple[str, ...], Outcome] = {}
@@ -149,8 +149,13 @@ class Actuator:
         except sqlite3.Error:
             listening = decoying = False
         spans = _hostile_spans(incidents)
+        # As they are now, before time in the fake app stretches them below.
+        sent_for = {**self._sent_to_fake, **{address: replace(span) for address, span in spans.items()}}
+        inside = visits(incidents)
+        for address in self._still_inside(incidents, inside):
+            spans.setdefault(address, replace(self._sent_to_fake[address])).decoy = True
         shared = _shared_addresses(incidents, spans, self._lead_in)
-        for address, visit in visits(incidents).items():
+        for address, visit in inside.items():
             if visit.last_automated is not None and address in spans and spans[address].decoy:
                 span = spans[address]
                 span.last = max(span.last, min(visit.last_automated, span.last + MAX_CHASE_SECONDS - self._hold))
@@ -179,13 +184,14 @@ class Actuator:
                 pass  # it still expires on its own
         faked = {address for address, outcome in decisions.items()
                  if outcome.fake_app in (FakeAppUse.ACTIVE, FakeAppUse.NO_EDGE)}
-        for address in (self._sent_to_fake - faked) & in_view:
+        for address in (self._sent_to_fake.keys() - faked) & in_view:
             try:
                 self._store.revoke(Kind.DECOY_CLIENT, address)
             except sqlite3.Error:
                 pass
         with self._lock:
-            self._sent_to_fake = (self._sent_to_fake - in_view) | faked
+            self._sent_to_fake = {address: sent_for[address]
+                                  for address in (self._sent_to_fake.keys() - in_view) | faked}
             self._issued = (self._issued - in_view) | held
             self._outcomes = outcomes
             self._listening = listening
@@ -239,6 +245,15 @@ class Actuator:
         with self._store.session() as db:
             row = db.execute("SELECT until FROM decoy_releases WHERE address = ?", (address,)).fetchone()
         return row is not None and row[0] > now
+
+    def _still_inside(self, incidents: list[Incident], inside: dict[str, Visit]) -> set[str]:
+        """Clients in the fake app whose verdict has softened since. We made them wait
+        and answered them ourselves, so what they look like now is our doing and no
+        reason to let them out. The decision stands until its time is up, unless the
+        operator is being asked about them again."""
+        asked = {address for incident in incidents if incident.response is not None and incident.response.awaiting_approval
+                 for address in _addresses(incident)}
+        return (self._sent_to_fake.keys() & inside.keys()) - asked
 
     def _decide(self, address: str, span: _Span, shared: bool, now: float,
                 listening: bool, decoying: bool) -> Outcome:
