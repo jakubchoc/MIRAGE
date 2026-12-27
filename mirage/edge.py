@@ -23,6 +23,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -37,6 +38,7 @@ from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
 from .answers import Answer, observe, said
+from .bodies import DEFAULT_MAX_BODY_MB, BadBody, read_body
 from .detector import classify
 from .directives import MARK_BLOCKED, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
 from .fingerprint import Request
@@ -51,6 +53,11 @@ ENV_TRUSTED_PROXIES = "MIRAGE_TRUSTED_PROXIES"
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 _UPSTREAM_TIMEOUT = 15.0
+
+# After refusing a body we have not read, how much of it we still take in, and for
+# how long, so that the client gets to read our answer (see _hang_up).
+_DRAIN_BYTES = 1024 * 1024
+_DRAIN_SECONDS = 1.0
 
 # A client the console decided to slow may hold only this many requests in the
 # tarpit at once — the rest are refused outright — and all slowed clients share a
@@ -126,6 +133,7 @@ class Edge:
     should_bait: Callable[[str], bool] | None = None
     bait_when_hostile: bool = True
     tarpit_seconds: float = TARPIT_SECONDS
+    max_body_bytes: int = DEFAULT_MAX_BODY_MB * 1024 * 1024
     on_request: Callable[[dict], None] | None = None
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
@@ -204,6 +212,15 @@ class Edge:
             return self._respond({**request, "enforced": MARK_SLOW}, method, headers, body)
         finally:
             self._leave_tarpit(client)
+
+    def refuse(self, request: dict, method: str, status: int) -> Proxied:
+        """A request whose body cannot be passed on (mirage.bodies): the app never
+        hears of it, and the log says that it came."""
+        request, _ = self._admit(request, {})
+        self._log(request, method, status)
+        reason = b"request body too large" if status == 413 else b"bad request"
+        return Proxied(status, [("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
+                                ("Connection", "close")], reason)
 
     def _refused(self, client: str, raw_path: str) -> bool:
         return self._closed(raw_path) or self._closed_for(client, raw_path)
@@ -566,9 +583,15 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
             self._serve("OPTIONS")
 
         def _serve(self, method: str) -> None:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b""
-            response = edge.handle(self._request(body), method, dict(self.headers.items()), body)
+            try:
+                body = read_body(self.headers, self.rfile, self.request_version, edge.max_body_bytes)
+            except BadBody as bad:
+                self._answer(method, edge.refuse(self._request(b""), method, bad.status))
+                self._hang_up()
+                return
+            self._answer(method, edge.handle(self._request(body), method, dict(self.headers.items()), body))
+
+        def _answer(self, method: str, response: Proxied) -> None:
             if response.delay_seconds:
                 time.sleep(response.delay_seconds)
             bodyless = method == "HEAD" or response.status < 200 or response.status in (204, 205, 304)
@@ -583,6 +606,24 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             if payload:
                 self.wfile.write(payload)
+
+        def _hang_up(self) -> None:
+            """End a connection on which we no longer know where a request starts.
+            Closing with unread input makes the system discard our answer on its way
+            to the client, so say we are done, then briefly take in what is left."""
+            self.close_connection = True
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + _DRAIN_SECONDS
+                left = _DRAIN_BYTES
+                while left > 0 and (remaining := deadline - time.monotonic()) > 0:
+                    self.connection.settimeout(remaining)
+                    taken = len(self.connection.recv(min(left, 65536)))
+                    if not taken:
+                        return
+                    left -= taken
+            except OSError:
+                pass    # the client is already gone
 
         def _request(self, body: bytes) -> dict:
             path, _, query = self.path.partition("?")
