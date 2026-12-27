@@ -71,6 +71,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
 | `MIRAGE_EDGE_BIND` | host interface the edge publishes on | `0.0.0.0` |
 | `MIRAGE_WATERMARK_TTL_DAYS` | days to retain watermark mappings in the edge; `0` disables automatic deletion | `90` |
+| `MIRAGE_MAX_BODY_MB` | the largest request body the edge passes to your app, in megabytes; a larger one is answered `413`. The edge holds a body in memory while it passes it on | `25` |
 | `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |
 | `MIRAGE_LLM_MODEL` | model id at that endpoint | unset |
 | `MIRAGE_LLM_KEY` | bearer token, if the endpoint needs one | unset |
@@ -154,6 +155,12 @@ Three rules make this safe:
    127.0.0.1`) or a private interface. Anyone who can connect to the edge from a
    trusted address can claim any client address.
 3. **The app accepts connections from the edge alone.**
+
+**Uploads.** Two limits apply, and the smaller one wins: nginx's own
+`client_max_body_size` (1 MB unless you set it) and the edge's `MIRAGE_MAX_BODY_MB`
+(25). A request that does not say clearly how long its body is — two lengths, a
+length and chunks at once, a body cut short — is answered `400` by the edge and
+never reaches your app.
 
 MIRAGE needs nothing else from nginx: no access to its configuration, no right
 to reload it, no credentials. What nginx answers by itself — the `/static/`

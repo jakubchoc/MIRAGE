@@ -55,6 +55,7 @@ from .agentbait import BEACON_ROOT, AgentBait
 from .agentlure import AgentLure
 from .actuator import Actuator
 from .appmodel import learn
+from .bodies import max_body_bytes_from_env
 from .brain import Analyst, assess
 from .campaign import context_by_actor
 from .approval import Mode as ApprovalMode
@@ -972,6 +973,7 @@ def _agentlure(args: argparse.Namespace) -> None:
 def _edge(args: argparse.Namespace) -> None:
     try:
         retention_days = retention_days_from_env()
+        max_body_bytes = max_body_bytes_from_env()
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     try:
@@ -990,6 +992,7 @@ def _edge(args: argparse.Namespace) -> None:
         capture_resource=args.capture_resource,
         trusted_proxies=trusted,
         directive_feed=feed,
+        max_body_bytes=max_body_bytes,
     )
     print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")

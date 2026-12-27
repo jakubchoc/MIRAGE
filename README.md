@@ -697,6 +697,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   watermark.py          per-session recon watermark — link a later exploit back to its recon
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
+  bodies.py             read a request body whole and exactly once, or refuse the request
   edge.py               reverse-proxy shim — weave marks into a real app, catch reuse at the edge
   response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
   approval.py           supervised mode — hold a consequential action for operator approval
