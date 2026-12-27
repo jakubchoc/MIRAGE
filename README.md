@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="240" alt="MIRAGE logo: a green shield with the letter M, above the words Autonomous Deception Defense" />
+<img src="docs/images/logo.png" width="84" alt="MIRAGE logo" />
 
 # MIRAGE
 
