@@ -7,7 +7,8 @@ while a real break-out into SQL still fires — even when URL-encoded.
 """
 import unittest
 
-from mirage.detector import _injection_signals, _payload_classes, classify
+from mirage.answers import Answer
+from mirage.detector import _injection_signals, _payload_classes, _recon_signals, classify
 from mirage.fingerprint import Request
 
 
@@ -103,6 +104,64 @@ class EvasionAndModernClassesTest(unittest.TestCase):
         for benign in ("/docs/{{placeholder}}", "/t?s=a+b+c", "/products?q=green+tea&sort=price",
                        "/blog/c++-tips", "/search?q=how+to+bake+bread"):
             self.assertFalse(carries_payload(benign), benign)
+
+
+STOCK_PAGE = 75_055     # what Juice Shop answers any unknown path with
+
+
+def session(*answers, pace: float = 0.05) -> list[Request]:
+    """(path, size) pairs answered 200; a size of None is a log that carries none."""
+    return [Request(path, 200, index * pace, answer=None if size is None else Answer(size, 1.0))
+            for index, (path, size) in enumerate(answers)]
+
+
+class StockPageTest(unittest.TestCase):
+    """Apps that answer an unknown path with 200 and a stock page hide path guessing."""
+
+    PROBES = ("/admin", "/.env", "/.git/config", "/backup.zip", "/.aws/credentials", "/wp-admin",
+              "/server-status", "/phpmyadmin", "/.DS_Store")
+
+    def guessing(self, requests) -> float:
+        return next(s.strength for s in _recon_signals(requests) if s.name == "path_guessing")
+
+    def test_recon_behind_a_stock_page_is_flagged(self):
+        verdict = classify(session(*((path, STOCK_PAGE) for path in self.PROBES)))
+        self.assertTrue(verdict.is_attacker)
+        self.assertEqual(verdict.mode, "recon")
+        self.assertTrue(any("stock page" in line for line in verdict.evidence))
+
+    def test_without_sizes_the_verdict_is_what_it_was(self):
+        verdict = classify(session(*((path, None) for path in self.PROBES)))
+        self.assertFalse(verdict.is_attacker)
+        self.assertFalse(any("stock page" in line for line in verdict.evidence))
+
+    def test_an_administrator_reloading_admin_pages_is_not_guessing(self):
+        pages = [(f"/admin/{name}", STOCK_PAGE) for name in ("users", "orders", "config", "login", "secrets")]
+        self.assertEqual(self.guessing(session(*pages, *pages, pace=3.0)), 0.0)
+
+    def test_an_api_client_with_answers_of_one_size_is_not_guessing(self):
+        self.assertEqual(self.guessing(session(*((f"/api/orders/{n}", 2) for n in range(30)))), 0.0)
+
+    def test_one_odd_path_is_not_enough(self):
+        self.assertEqual(self.guessing(session(("/admin", STOCK_PAGE), ("/.env", STOCK_PAGE))), 0.0)
+        self.assertEqual(self.guessing(session(*[("/.env", STOCK_PAGE)] * 5, ("/admin", STOCK_PAGE))), 0.0)
+        self.assertEqual(self.guessing(session(("/.env", STOCK_PAGE), ("/.env?a=1", STOCK_PAGE))), 0.0)
+
+    def test_dot_paths_that_apps_do_serve_do_not_count(self):
+        served = [("/.well-known/security.txt", 40), ("/.well-known/assetlinks.json", 40),
+                  ("/.netlify/functions/a", 40), ("/.netlify/functions/b", 40), ("/api/config", 40)]
+        self.assertEqual(self.guessing(session(*served)), 0.0)
+
+    def test_a_file_that_is_really_there_is_not_missing(self):
+        requests = session(("/.env", 312), ("/.git/config", STOCK_PAGE), ("/backup.zip", STOCK_PAGE), ("/admin", 900))
+        self.assertEqual(self.guessing(requests), 0.5)
+
+    def test_ordinary_pages_of_the_same_app_stay_ordinary(self):
+        requests = session(("/.env", STOCK_PAGE), ("/backup.zip", STOCK_PAGE), ("/", STOCK_PAGE), ("/about", STOCK_PAGE))
+        self.assertEqual(self.guessing(requests), 0.5)
+
+    def test_an_encoded_probe_is_recognised(self):
+        self.assertEqual(self.guessing(session(("/%2eenv", STOCK_PAGE), ("/%252egit/config", STOCK_PAGE))), 1.0)
 
 
 if __name__ == "__main__":

@@ -494,6 +494,14 @@ body, such as `sql_error`, `stack_trace`, `file_content` or `secret_material`
  "status": 500, "ua": "sqlmap/1.7", "bytes": 512, "ms": 3.4, "signs": ["sql_error", "stack_trace"]}
 ```
 
+The size also uncovers path guessing on apps that never say `404`. Many — single-page
+apps above all — answer any unknown path with `200` and one stock page. When a
+session asks for different things no app serves as a page (`/.env`, `/backup.zip`)
+and gets a `200` of the same size for each, that is the stock page, and the sensitive
+paths answered with it count as missing. An administrator reloading `/admin` never
+asks for those, so he is not affected. This needs the edge's log; it does not see
+through a stock page whose size changes every time or a redirect for unknown paths.
+
 **The body itself is never written anywhere** — not a line of it. A response can
 hold exactly what the attacker came for, and a defender that copied it into its
 own log would be the next target. The Vulnerabilities page shows, per attacker,

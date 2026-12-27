@@ -6,7 +6,7 @@ which mode (reconnaissance vs injection), and the human-readable evidence behind
 the call. The "and here is why" is the point — a defender explains, a block list
 does not.
 
-It judges behavior only: paths, status codes, request payloads, timing. It never
+It judges behavior only: paths, status codes, answer sizes, request payloads, timing. It never
 reads claimed identity (User-Agent, IP), so the verdict survives a client that
 rotates its User-Agent or hides behind a VPN/Tor — exactly what ARTEX did.
 
@@ -116,6 +116,21 @@ _PAYLOAD_CLASSES = (("SQLi", _SQLI), ("XSS", _XSS),
                     ("path-traversal", _TRAVERSAL), ("command-injection", _CMDI),
                     ("log4shell", _LOG4SHELL), ("SSTI", _SSTI), ("NoSQL", _NOSQL))
 
+# Paths that are never a page of the app itself: what a scanner asks for hoping it
+# was left behind. Deliberately a closed list — frameworks do serve some paths that
+# look odd (/.well-known/, /.netlify/functions/, *.php, *.yaml), and those are not here.
+_LEFTOVER_PATH = re.compile(
+    r"""
+      / \. (env|git|svn|hg|aws|ssh|kube|docker|dockerenv|ds_store|npmrc|htaccess|htpasswd|bash_history) (?![a-z0-9])
+    | \. (bak|old|orig|swp|sql|dump|ini|conf|pem|key) $
+    | / [^/]* (backup|dump) [^/]* \. (zip|tar|gz|tgz|rar|7z) $
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# How many different leftover paths must get the very same answer before its size
+# is taken for the app's stock page.
+_STOCK_PAGE_WITNESSES = 2
+
 
 def _decode(path: str) -> str:
     """Normalise a path for payload matching. Decode twice to defeat double-
@@ -200,13 +215,16 @@ def classify(requests: list[Request]) -> Verdict:
 
 def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
     paths = [request.path.split("?", 1)[0] for request in requests]
-    not_found = _fraction(request.status == 404 for request in requests)
+    stock_misses = _stock_page_misses(requests)
+    not_found = _fraction(request.status == 404 or missed
+                          for request, missed in zip(requests, stock_misses))
+    missing = "404, or 200 with the app's stock page" if any(stock_misses) else "404"
     sensitive = _fraction(SENSITIVE_PATH.search(path) for path in paths)
     pace = _automation_pace(requests)
     volume = _ramp(len(requests), 10, 40)
     return (
         Signal("path_guessing", not_found,
-               f"{not_found:.0%} of requests hit missing paths (404) — blind path guessing"),
+               f"{not_found:.0%} of requests hit missing paths ({missing}) — blind path guessing"),
         Signal("sensitive_probing", sensitive,
                f"{sensitive:.0%} of requests targeted sensitive paths (admin/api/config/.git/…)"),
         Signal("automation_pace", pace,
@@ -214,6 +232,30 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
         Signal("volume", volume,
                f"{len(requests)} requests over {len(set(paths))} distinct paths — enumeration, not browsing"),
     )
+
+
+def _stock_page_misses(requests: list[Request]) -> list[bool]:
+    """Per request: was it a miss that the app dressed up as a 200?
+
+    Many apps — single-page apps above all — answer an unknown path with 200 and
+    one stock page, which hides path guessing from a check that counts 404s. The
+    session gives the page away: when different leftover paths (_LEFTOVER_PATH) all
+    get a 200 of the same size, that size is the stock page. Only leftover and
+    sensitive paths answered with it count as missing.
+
+    The leftover paths are the point. The same app serves the same page for its own
+    /admin and /login, so without them an administrator reloading a page would read
+    as a scanner; nobody using the app asks for /.env and /backup.zip. A log without
+    answer sizes yields no misses, and a file that is really there has its own size."""
+    paths = [_decode(request.path).split("?", 1)[0] for request in requests]
+    witnesses: dict[int, set[str]] = {}
+    for request, path in zip(requests, paths):
+        if request.status == 200 and request.answer is not None and _LEFTOVER_PATH.search(path):
+            witnesses.setdefault(request.answer.size, set()).add(path.lower())
+    stock = {size for size, seen in witnesses.items() if len(seen) >= _STOCK_PAGE_WITNESSES}
+    return [request.status == 200 and request.answer is not None and request.answer.size in stock
+            and bool(_LEFTOVER_PATH.search(path) or SENSITIVE_PATH.search(path))
+            for request, path in zip(requests, paths)]
 
 
 def _injection_signals(requests: list[Request]) -> tuple[Signal, ...]:
