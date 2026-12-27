@@ -28,10 +28,11 @@ project, not a detail of style. Do not "simplify" it away.
 - **`tests/test_unpredictable.py` guards this.** If it fails, the change is wrong, not
   the test. Do not raise its limits or delete cases. New attacker-visible output gets
   a case there.
-- **Known breaches still to fix:** `agentbait.py` (one fixed sentence and
-  `/.well-known/agent-check/`), the `<!-- internal api: … -->` comment and `_ref` field
-  the edge weaves in, and the `{"status":"ok"}` answer with its fixed delay when a mark
-  comes back. Do not copy these patterns.
+- **In the real app's pages, only what cannot show or break.** `mirage/weave.py` adds
+  comments, inert elements and one JSON field, never anything that relies on a style or
+  runs. `tests/test_weave.py` guards this.
+- **Known breach still to fix:** the recon page of the standalone `trap.py` demo
+  (`/api/internal`, `"service": "internal"`). The edge does not use it. Do not copy it.
 - **Say it honestly:** an agent that refuses every instruction in any content walks
   past. That cannot be prevented; being recognised can.
 

@@ -18,7 +18,7 @@ a new VPN exit, or a different tool). The one thing the attacker carries across
 that gap is his *knowledge* of the app.
 
 So we give each recon session a functionally identical app whose **recon-only
-surface is uniquely watermarked**, keyed by the install secret. When a later
+surface is uniquely watermarked** with random marks. When a later
 request — from a new IP, over Tor, with a different tool — uses an artifact that
 only ever appeared in recon session *S*, we can link the exploit back to *S*
 with certainty. To evade it, the attacker would have to discard everything he
@@ -26,10 +26,10 @@ learned during recon, which defeats the point of reconnaissance.
 
 This is the same spirit as the keyed decoy ([`deception.md`](deception.md)):
 behavioral fingerprinting is the **router** that decides *who* gets a
-watermarked surface; the **keyed mark**, not behavior, is what proves the link.
+watermarked surface; the **mark**, not behavior, is what proves the link.
 It obeys the same invariants — nothing runs on the attacker's machine; we learn
-only from what he sends back to us; the mechanism is public, the per-install key
-is secret.
+only from what he sends back to us; the mechanism is public, the marks
+exist only on your server.
 
 ## Mechanism (v0)
 
@@ -43,10 +43,13 @@ is secret.
    same way `decoy.py` does — so a marked name is indistinguishable from a real
    one.
 
-2. **Keying.** `mark = HMAC(install_secret, session_key + artifact_slot)`,
-   deterministic per session so the surface is stable on revisit. The
-   `session_key` is a cookie, or a hash of `IP + UA + JA4` — chosen and
-   documented explicitly, because it defines what a "session" is.
+2. **A random mark, looked up.** Each attack gets its own random marks
+   ([`variety.py`](../mirage/variety.py)). Their length and alphabet, the path or field
+   name around them and the way they are hidden in a page
+   ([`weave.py`](../mirage/weave.py)) differ every time, because anything constant could
+   be read here and filtered out. They stay the same while a session keeps coming. We
+   store what we gave to whom and recognise a mark by finding it there, not by its look.
+   The `session_key` is a cookie or an address; it defines what a "session" is.
 
 3. **Resolution.** A watermarked alias routes to the real handler, so the app
    keeps working; every hit is logged as `(mark → origin session)` in a linkage

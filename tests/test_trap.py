@@ -10,11 +10,9 @@ import unittest
 from pathlib import Path
 
 from mirage.appmodel import learn
-from mirage.trap import RECON_SURFACE_PATH, Trap, _NEUTRAL_BODY
+from mirage.trap import RECON_SURFACE_PATH, Trap
 from mirage.tripwire import Tripwire
 from mirage.watermark import LinkageStore, Watermarker
-
-SECRET = b"\x07" * 32
 
 
 def app_model():
@@ -26,7 +24,7 @@ class TrapWatermarkTest(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.store = LinkageStore(Path(self._dir.name) / "watermarks.db")
-        self.marker = Watermarker(app_model(), SECRET, self.store)
+        self.marker = Watermarker(app_model(), self.store)
         self.trap = Trap(tripwire=Tripwire(), watermarker=self.marker)
 
     def tearDown(self):
@@ -46,7 +44,7 @@ class TrapWatermarkTest(unittest.TestCase):
     def test_new_session_reusing_a_mark_is_linked_back_to_recon(self):
         leaked = self._endpoint_mark("sid=A")
         served = self.trap.respond({"path": leaked, "cookie": "sid=B"})
-        self.assertEqual(served.status, 200)
+        self.assertIn(served.status, (200, 204))
         self.assertEqual(len(self.trap.links), 1)
         self.assertEqual(self.trap.links[0].recon_session, "sid=A")
         self.assertEqual(self.trap.links[0].exploit_session, "sid=B")
@@ -54,7 +52,8 @@ class TrapWatermarkTest(unittest.TestCase):
     def test_caught_attacker_is_shown_nothing_no_taunt(self):
         leaked = self._endpoint_mark("sid=A")
         served = self.trap.respond({"path": leaked, "cookie": "sid=B"})
-        self.assertEqual(served.body, _NEUTRAL_BODY)
+        self.assertNotIn("sid=", served.body)
+        self.assertLess(len(served.body), 80)
         self.assertGreater(served.delay_seconds, 0.0)
 
     def test_same_session_reusing_its_own_mark_is_not_a_link(self):

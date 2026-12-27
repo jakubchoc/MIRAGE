@@ -2,19 +2,20 @@
 
 Design and honest prior-art in docs/watermarking.md. The thesis: identify an
 attacker by *what he knows*, not how he behaves. Each recon session is served a
-functionally identical app whose recon-only surface carries a secret-keyed mark
+functionally identical app whose recon-only surface carries a random mark
 unique to that session. When a later request — from a new IP, over Tor, with a
 different tool — reuses a mark, we know which recon session it came from, with a
-cryptographic match rather than a behavioral guess.
+exact match rather than a behavioral guess.
 
 Scope of this v0 (deliberately narrow, see the doc):
   - we mark only the NON-CACHEABLE recon surface — opaque identifiers woven into
     per-session dynamic responses (an internal API path, a reference parameter's
     value, an object id, an error-correlation token), never a cacheable static
     asset, because a CDN that cached one session's copy would mislink everyone,
-  - a mark is a keyed opaque token in a slot-appropriate, app-native shell, so it
-    is indistinguishable from a real internal identifier,
-  - recognition is by stored lookup, not by reversing the token: minting records
+  - a mark is an opaque random token in a shell of its own: its length and alphabet,
+    the path or name around it, all thrown anew for every attack (mirage.variety,
+    mirage.weave), so that reading this file tells nobody what to filter out,
+  - recognition is by stored lookup, not by the look of the token: minting records
     (token -> origin session); a later request carrying a known token from a
     different session is the link.
 
@@ -25,7 +26,6 @@ reusing what he learned.
 """
 from __future__ import annotations
 
-import hmac
 import logging
 import os
 import re
@@ -34,10 +34,11 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 
 from .appmodel import AppModel
+from .variety import Dice, Episodes
+from .weave import marked_path, reference_name
 
 DEFAULT_DB = Path.home() / ".mirage" / "watermarks.db"
 DEFAULT_RETENTION_DAYS = 90
@@ -48,15 +49,17 @@ _LOG = logging.getLogger(__name__)
 # response, never a cacheable static asset (see the CDN constraint in the doc).
 RECON_SLOTS = ("api_endpoint", "api_param", "object_id", "error_token")
 
-_TOKEN_HEX = 16
-_TOKEN_PATTERN = re.compile(rf"[0-9a-f]{{{_TOKEN_HEX}}}")
+# What a mark could be: one long word, or a uuid. This is not how a mark is told from
+# anything else (the store does that), only what is worth looking up.
+_CANDIDATE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-z]{13,64}")
+_LOOKUP_BATCH = 500
 
 
 @dataclass(frozen=True)
 class Mark:
     slot: str        # which recon-only surface this mark lives in
-    token: str       # the keyed opaque identifier we recognize later
-    artifact: str    # the app-native shell the token is served inside
+    token: str       # the opaque identifier we recognize later
+    artifact: str    # the shell the token is served inside
     session: str     # the recon session this mark was minted for
 
 
@@ -86,22 +89,23 @@ class Link:
 
 
 class Watermarker:
-    def __init__(self, app: AppModel, secret: bytes, store: LinkageStore):
+    def __init__(self, app: AppModel, store: LinkageStore):
         self._app = app
-        self._secret = secret
         self._store = store
+        self._episodes = Episodes()
 
     def surface_for(self, session: str, now: float | None = None) -> WatermarkSet:
         """Mint the recon-only marked surface for a session and record each mark.
 
-        Deterministic per session: the same session served again sees the same
-        surface — a real internal identifier does not appear and vanish.
+        The same for as long as the session keeps coming: a real internal identifier
+        does not appear and vanish.
         """
         now = time.time() if now is None else now
+        dice = self._episodes.of(session)
         marks = []
         for slot in RECON_SLOTS:
-            token = _token(self._secret, session, slot)
-            marks.append(Mark(slot, token, _artifact(self._app, slot, token), session))
+            token = _token(dice, slot)
+            marks.append(Mark(slot, token, _artifact(self._app, dice, slot, token), session))
             self._store.record(token, session, slot, now)
         return WatermarkSet(session, tuple(marks))
 
@@ -109,15 +113,14 @@ class Watermarker:
         """One more mark for a session, outside the recon surface — the password in
         a decoyed client's fake configuration file. Its use by another session is a
         link like any other."""
-        token = _token(self._secret, session, slot)
+        token = _token(self._episodes.of(session), slot)
         self._store.record(token, session, slot, time.time())
         return token
 
     def inspect(self, request: dict, session: str) -> Link | None:
         """A request carrying a mark minted for a DIFFERENT session is the link."""
-        for token in tokens_in(request):
-            origin = self._store.origin(token)
-            if origin is not None and origin.session != session:
+        for token, origin in self._store.origins(tokens_in(request)).items():
+            if origin.session != session:
                 return Link(token, origin.slot, origin.session, session)
         return None
 
@@ -165,6 +168,18 @@ class LinkageStore:
                 "SELECT session, slot FROM marks WHERE token = ?", (token,)
             ).fetchone()
         return Origin(row[0], row[1]) if row else None
+
+    def origins(self, tokens: set[str]) -> dict[str, Origin]:
+        """Those of the tokens that we gave out, and to whom."""
+        wanted, found = list(tokens), {}
+        for at in range(0, len(wanted), _LOOKUP_BATCH):
+            batch = wanted[at:at + _LOOKUP_BATCH]
+            with self._lock:
+                rows = self._db.execute(
+                    f"SELECT token, session, slot FROM marks WHERE token IN ({','.join('?' * len(batch))})", batch
+                ).fetchall()
+            found.update((token, Origin(session, slot)) for token, session, slot in rows)
+        return found
 
     def close(self) -> None:
         with self._lock:
@@ -221,39 +236,30 @@ def maintain_retention(store: LinkageStore, days: int):
         worker.join()
 
 
-def _token(secret: bytes, session: str, slot: str) -> str:
-    return hmac.new(secret, f"watermark:{session}:{slot}".encode(), sha256).hexdigest()[:_TOKEN_HEX]
+def _token(dice: Dice, slot: str) -> str:
+    return dice.opaque(dice.number(4, "mark kind"), "mark", slot)
 
 
-def _artifact(app: AppModel, slot: str, token: str) -> str:
-    """Wrap the opaque token in a slot-appropriate, app-native shell. Only the
-    token is recognized later; the shell is what makes it look like a real
-    internal identifier woven into a per-session response."""
+def _artifact(app: AppModel, dice: Dice, slot: str, token: str) -> str:
+    """The shell around a token. Only the token is recognized later; the shell is what
+    makes it look like an internal identifier of this app."""
     if slot == "api_endpoint":
-        return f"{_api_stem(app)}/{token}"
+        return marked_path(dice, token, _own_stem(app))
     if slot == "api_param":
-        return f"{_ref_param(app)}={token}"
-    if slot == "error_token":
-        return f"error_id: {token}"
-    return token  # object_id — an opaque id is native as-is
+        return f"{reference_name(dice)}={token}"
+    return token  # an opaque id is native as it is
 
 
-def _api_stem(app: AppModel) -> str:
-    for segment, _ in app.vocabulary:
-        if segment in ("api", "internal", "v1", "v2") and "." not in segment:
-            return f"/{segment}"
-    return "/api/internal" if "JSON API" in app.stack_hints else "/internal"
-
-
-def _ref_param(app: AppModel) -> str:
-    joiner = {"snake_case": "_", "kebab-case": "-"}.get(app.naming, "")
-    return f"session{joiner}ref" if joiner else "sessionRef" if app.naming == "camelCase" else "ref"
+def _own_stem(app: AppModel) -> str:
+    """The app's own API prefix, or nothing if we have not seen one."""
+    return next((f"/{segment}" for segment, _ in app.vocabulary
+                 if segment in ("api", "internal", "v1", "v2")), "")
 
 
 def tokens_in(request: dict) -> set[str]:
-    """Every token-shaped string anywhere the attacker might echo a mark back."""
+    """Every string worth looking up, anywhere the attacker might echo a mark back."""
     haystack = " ".join(
         str(request.get(field, ""))
         for field in ("path", "query", "host", "cookie", "authorization", "body")
     )
-    return set(_TOKEN_PATTERN.findall(haystack.lower()))
+    return set(_CANDIDATE.findall(haystack.lower()))

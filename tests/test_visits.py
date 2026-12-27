@@ -62,7 +62,7 @@ class EdgeWalkTests(EnforcementCase):
         self.assertEqual([(link.slot, link.recon_session) for link in self.links], [("agent_lure", ATTACKER)])
         self.assertNotIn("lure_step", self.logged[-1])
         self.assertEqual(self.forwarded, [])
-        self.assertNotIn(b"/", answer.body)          # he is not led on
+        self.assertNotRegex(answer.body, rb"/[a-z0-9_-]+[/?]")      # no address in it: he is not led on
 
     def test_the_note_survives_the_log(self):
         file = f"{self.tmp}/requests.jsonl"

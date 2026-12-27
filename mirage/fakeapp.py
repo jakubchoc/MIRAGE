@@ -116,8 +116,8 @@ _LINKS = ("/{section}/{slug}-{number}", "/{section}/{number}/{slug}", "/{section
 _PARTS = {"section": "(?P<section>[a-z]{1,20})", "slug": "(?P<slug>[a-z_-]{1,60})", "number": "(?P<number>[0-9]{1,8})"}
 _LINKED = tuple(re.compile(re.sub(r"\\\{(\w+)\\\}", lambda part: _PARTS[part[1]], re.escape(link))) for link in _LINKS)
 _ACCOUNTS = ("svc", "app", "backend", "deploy", "sync", "report", "batch", "integration", "worker", "importer")
-# What stands in front of a mark. It must end in something that is not a hex digit,
-# because a mark is found again as sixteen of them in a row (mirage.watermark).
+# What stands in front of a mark. It must end in something that is not a letter or a
+# digit, because a mark is looked up as a whole word (mirage.watermark).
 _MARK_LEADS = ("", "", "sk-", "tok_", "key-", "s.", "pk_", "live_", "v1.", "x-", "p@", "T-")
 
 
@@ -203,7 +203,7 @@ class FakeApp:
 
     def _config(self, dice: Dice, session: str, path: str) -> FakeAnswer:
         """Someone's forgotten settings: a mark for a password, among ordinary lines."""
-        mark = dice.pick(_MARK_LEADS, "lead") + self._plant(session) + dice.hex(dice.number(5, "more") * 4, "tail")
+        mark = dice.pick(_MARK_LEADS, "lead") + self._plant(session)
         account = dice.pick(_ACCOUNTS, "account") + dice.pick(("", "_app", "-01", "_prod", ".service"), "suffix")
         lines = [(dice.pick(_USER_NAMES, "user name"), account), (dice.pick(_SECRET_NAMES, "secret name"), mark)]
         if dice.number(2, "with url"):

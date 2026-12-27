@@ -398,9 +398,10 @@ closed by hand before any attack shows a reason and no finder.
 
 ## Why reading this code does not help an attacker
 
-- **No secret is in the repository.** Marks are keyed with a per-install key
-  (`~/.mirage/secret.key`); knowing how a mark is built does not let anyone forge
-  or recognise one.
+- **No secret is in the repository.** Decoys are keyed with a per-install key
+  (`~/.mirage/secret.key`). Marks, hidden lines and the fake app are thrown from random
+  numbers that exist only in the edge's memory and look different in every attack;
+  knowing how they are made does not let anyone recognise one.
 - **A closed path has no second spelling.** Routers disagree about whether
   `/api/orders/`, `/API/orders`, `/%61pi/orders` or `/x/../api/orders` are the
   same route. The edge refuses a request when *any* plausible reading of it is the

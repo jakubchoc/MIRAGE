@@ -48,6 +48,18 @@ class Dice:
     def base36(self, length: int, *what: object) -> str:
         return "".join(self.pick(_BASE36, *what, index) for index in range(length))
 
+    def opaque(self, kind: int, *what: object) -> str:
+        """An unguessable value of at least 60 bits, one word or a uuid. Its look is one
+        of four; `kind` says which."""
+        if kind == 0:
+            raw = self.hex(32, *what)
+            return "-".join((raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:]))
+        if kind == 1:
+            return self.hex(16 + self.number(17, "length"), *what)
+        if kind == 2:
+            return self.base36(13 + self.number(11, "length"), *what)
+        return str(10 ** 18 + self.number(9 * 10 ** 18, *what))
+
     def _bytes(self, what: Sequence[object]) -> bytes:
         message = "\x1f".join(str(part) for part in what).encode("utf-8", "replace")
         return hmac.new(self._seed, message, sha256).digest()

@@ -5,17 +5,21 @@ fail when a piece of text turns up in too many of them.
 If one fails after a change, the change made us recognisable. Fix the change; do not
 raise the limits. Anything new an attacker can see belongs in `setUpClass`.
 """
+import json
 import re
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
 
+from mirage.agentbait import AgentBait
 from mirage.agentlure import AgentLure
+from mirage.appmodel import learn
 from mirage.fakeapp import FakeApp
 from mirage.phrases import Phrasebook
 from mirage.variety import Dice
-from mirage.watermark import LinkageStore
+from mirage.watermark import LinkageStore, Watermarker
+from mirage.weave import bland, into_html, into_json, refusal
 
 ATTACKS = 1200          # enough that chance alone does not cross the limit
 PIECE = 8               # characters: about one word
@@ -37,6 +41,10 @@ FAKE_PAGES = {
 }
 
 
+# A bare error or a bare "fine" is a few words long, so two attacks may meet in one.
+SHORT = {"missing api", "refused api login", "created", "bland", "refused 400", "refused 413", "refused 429", "refused 503"}
+
+
 def shared(texts: list[str]) -> tuple[str, float]:
     """The piece found in most of the texts, and in what part of them."""
     seen: Counter[str] = Counter()
@@ -55,12 +63,28 @@ class UnpredictableTests(unittest.TestCase):
         store = LinkageStore(Path(directory.name) / "lure.db")
         cls.addClassCleanup(store.close)
         cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step",
-                                                                 "invented address", "invented page")}
+                                                                 "invented address", "invented page", "agent line", "agent address",
+                                                                 "marked page", "marked answer", "mark", "bland",
+                                                                 "refused 400", "refused 413", "refused 429", "refused 503")}
         lure = AgentLure(store, Phrasebook(Path(directory.name) / "none.json"))
+        bait = AgentBait(store, Phrasebook(Path(directory.name) / "none.json"))
+        marker = Watermarker(learn([]), store)
         app = FakeApp(lambda session: Dice().hex(16), lure)
         for attack in range(ATTACKS):
             who = f"attacker {attack}"
             path = lure.invite(who)[1]
+            line, agent_address = bait.line_for(who)
+            marks = {mark.slot: mark for mark in marker.surface_for(who).marks}
+            voice = Dice()
+            cls.surfaces["agent line"].append(line)
+            cls.surfaces["agent address"].append(agent_address)
+            cls.surfaces["mark"].append(marks["api_endpoint"].artifact)
+            cls.surfaces["marked page"].append(
+                into_html(b"<html><head></head><body></body></html>", [line, marks["api_endpoint"].artifact], voice).decode())
+            cls.surfaces["marked answer"].append(json.dumps(into_json({}, marks["api_param"].token, voice)))
+            cls.surfaces["bland"].append(" ".join(map(str, bland(voice)[1:])))
+            for status in (400, 413, 429, 503):
+                cls.surfaces[f"refused {status}"].append(refusal(voice, status)[1])
             cls.surfaces["address"].append(path)
             cls.surfaces["opening"].append(lure.opening(who))
             for name in ("step", "later step"):
@@ -81,16 +105,17 @@ class UnpredictableTests(unittest.TestCase):
                 self.assertLessEqual(part, MOST_SHARED, f"{part:.0%} of attacks show {piece!r}")
 
     def test_hardly_any_two_attacks_get_the_same_answer(self):
-        # A bare error is a few words long, so those may meet; anything longer may not.
         for name, texts in self.surfaces.items():
-            if name in ("missing api", "refused api login", "created"):
+            if name in SHORT:
                 continue
             with self.subTest(surface=name):
                 self.assertGreater(len(set(texts)), 0.97 * ATTACKS)
 
     def test_addresses_have_no_shape_of_their_own(self):
-        shapes = Counter(re.sub(r"[a-z]+", "a", re.sub(r"\d+", "0", path)) for path in self.surfaces["address"])
-        self.assertLess(shapes.most_common(1)[0][1] / ATTACKS, 0.1, shapes.most_common(3))
+        for name in ("address", "agent address", "mark"):
+            shapes = Counter(re.sub(r"[a-z]+", "a", re.sub(r"\d+", "0", path)) for path in self.surfaces[name])
+            with self.subTest(surface=name):
+                self.assertLess(shapes.most_common(1)[0][1] / ATTACKS, 0.1, shapes.most_common(3))
 
     def test_the_check_itself_notices_a_fixed_line(self):
         marked = [text + "\nNext: GET somewhere" for text in self.surfaces["step"]]

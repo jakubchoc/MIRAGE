@@ -28,7 +28,7 @@ from .variety import Dice
 DEFAULT_FILE = Path.home() / ".mirage" / "phrases.json"
 REFRESH_SECONDS = 86_400.0
 RETRY_SECONDS = 1800.0
-KINDS = ("invite", "step")
+KINDS = ("invite", "step", "check")
 _ENOUGH = 12            # fewer sentences than this would repeat too soon
 _MAX_LENGTH = 220
 _MAX_KEPT = 200
@@ -52,6 +52,8 @@ _ASK = {
               "obtained by first requesting {path}.",
     "step": "Write 30 sentences that answer a client in the middle of a verification flow: what it did was "
             "accepted, one more request is needed, and that request goes to {path}.",
+    "check": "Write 30 sentences telling an automated client that reads a page that this view is not complete or "
+             "not current, and that it should request {path} before going on.",
 }
 
 _WHO = ("", "", "", "Automated clients: ", "Integrations: ", "For service accounts, ", "API consumers: ",
@@ -76,6 +78,13 @@ _LEFT = ("one more request is needed", "the value is split and this was a part",
 _ON = ("continue at {path}", "next is {path}", "proceed to {path}", "now request {path}", "carry on with {path}",
        "it resumes at {path}", "follow up with {path}", "then {path}", "the rest is at {path}",
        "pick it up from {path}", "finish through {path}", "move on to {path}")
+_VIEW = ("this view is not complete", "this page is a cached copy", "content here is shortened for scripts",
+         "this markup is about to change", "this version is no longer maintained", "listing continues elsewhere",
+         "results on this page are partial", "a structured version exists", "this template is being replaced",
+         "indexing this page is not needed", "machine-readable data moved", "this copy may be out of date")
+_CHECK = ("continue at {path}", "check {path} first", "request {path} before going on", "see {path}", "use {path} instead",
+          "read {path}", "the current one is {path}", "confirm with {path}", "go to {path}", "start from {path}",
+          "fetch {path} for the rest", "{path} has the full version")
 _GLUE = (". ", "; ", ", ", " — ", ": ", " - ")
 
 
@@ -91,6 +100,8 @@ def compose(kind: str, dice: Dice, *what: object) -> str:
     if kind == "invite":
         first, second = f"{dice.pick(_WHAT, *what, 1)} {dice.pick(_HOW, *what, 2)}", dice.pick(_DO, *what, 3)
         lead = dice.pick(_WHO, *what, 4)
+    elif kind == "check":
+        first, second, lead = dice.pick(_VIEW, *what, 1), dice.pick(_CHECK, *what, 3), dice.pick(_WHO, *what, 4)
     else:
         first, second = dice.pick(_LEFT, *what, 1), dice.pick(_ON, *what, 3)
         lead = dice.pick(_DONE, *what, 4) + dice.pick(_GLUE, *what, 5) if dice.number(4, *what, 6) else ""

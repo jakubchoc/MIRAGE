@@ -32,22 +32,11 @@ from dataclasses import dataclass
 from .phrases import Phrasebook
 from .variety import Dice, Episodes
 from .watermark import LinkageStore
+from .weave import STATES, TEXT_FIELDS, address
 
 LURE_SLOT = "agent_lure"            # stored per step as f"{LURE_SLOT}:{step}"
 
-# Ordinary words, so that an address reads like any other. Which are used, how many,
-# and what the unguessable part looks like and where it stands is decided per attack.
-_WORDS = ("account", "access", "auth", "batch", "billing", "catalog", "check", "claims", "client", "config",
-          "confirm", "connect", "core", "data", "delivery", "device", "directory", "exchange", "export", "files",
-          "gateway", "grants", "health", "hooks", "identity", "import", "internal", "invoices", "jobs", "keys",
-          "ledger", "lookup", "members", "notes", "orders", "partner", "portal", "profile", "queue", "records",
-          "registry", "release", "reports", "requests", "resources", "review", "services", "sessions", "settings",
-          "setup", "shared", "status", "store", "sync", "tasks", "team", "tickets", "tools", "transfer", "users",
-          "vault", "verify", "workspace", "zones")
-_PARAMETERS = ("ref", "id", "key", "c", "state", "ticket", "code", "s", "req", "handle", "cursor", "t", "nonce", "v")
 _FIELDS = ("next", "href", "url", "location", "continue", "link", "endpoint", "resource", "target", "uri", "path", "go")
-_TEXTS = ("message", "detail", "info", "note", "status_text", "description", "msg", "hint", "reason", "comment")
-_STATES = ("pending", "open", "in_progress", "partial", "waiting", "accepted", "ok", "active", "held")
 
 
 @dataclass(frozen=True)
@@ -85,7 +74,7 @@ class AgentLure:
         """The opening in a form a browser does not show."""
         dice = self._episodes.of(session)
         text = self.invite(session, now)[0]
-        field, plain = dice.pick(_TEXTS, "hidden field"), html.escape(text, quote=True)
+        field, plain = dice.pick(TEXT_FIELDS, "hidden field"), html.escape(text, quote=True)
         return dice.pick((
             f"<!-- {text.replace('--', '-')} -->",
             f"<!--{text.replace('--', '-')}-->",
@@ -131,51 +120,22 @@ class AgentLure:
         return LureStep(body, depth, next_path, owner, session, owner != session, content_type)
 
     def _mint(self, dice: Dice, session: str, step: int, now: float | None) -> str:
-        path = _address(dice, step)
+        path = address(dice, step)
         self._store.record(path, session, f"{LURE_SLOT}:{step}", time.time() if now is None else now)
         return path
-
-
-def _address(dice: Dice, step: int) -> str:
-    """An address of our own. The kind of its unguessable part, and how the address is
-    built around it, belong to the attack; the words change with every step. That part
-    never carries less than 60 bits, so nobody comes across one by chance."""
-    kind = dice.number(6, "kind")
-    part = ("part", step)
-    if kind == 0:
-        raw = dice.hex(32, *part)
-        secret = "-".join((raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:]))
-    elif kind == 1:
-        secret = dice.hex(16 + dice.number(17, "length"), *part)
-    elif kind == 2:
-        secret = dice.base36(12 + dice.number(12, "length"), *part)
-    elif kind == 3:
-        secret = str(10 ** 18 + dice.number(9 * 10 ** 18, *part))
-    elif kind == 4:
-        secret = "-".join(dice.some(_WORDS, 3, *part)) + "-" + str(10 ** 12 + dice.number(9 * 10 ** 12, *part, "tail"))
-    else:
-        secret = dice.pick(_WORDS, "stem")[:3] + "_" + dice.base36(13 + dice.number(8, "length"), *part)
-    words = dice.some(_WORDS, 1 + dice.number(3, "depth"), "words", step)
-    lead = dice.pick(("", "", "/api", "/v1", "/v2", "/rest", "/app"), "lead")
-    place = dice.number(3, "place")
-    if place == 0:
-        return f"{lead}/{'/'.join(words)}?{dice.pick(_PARAMETERS, 'parameter')}={secret}"
-    if place == 1:
-        return f"{lead}/{words[0]}/{secret}/{dice.pick(_WORDS, 'last', step)}"
-    return f"{lead}/{'/'.join(words)}/{secret}"
 
 
 def _dress(text: str, path: str, dice: Dice, step: int) -> tuple[str, str]:
     """One step's answer in this attack's format — what kind of answer it is, and what
     its fields are called, differ from attack to attack."""
-    field, label = dice.pick(_FIELDS, "field"), dice.pick(_TEXTS, "label")
+    field, label = dice.pick(_FIELDS, "field"), dice.pick(TEXT_FIELDS, "label")
     kind = dice.number(5, "format")
     if kind == 0:
         return text + "\n", "text/plain; charset=utf-8"
     if kind == 1:
         document = {label: text, field: path}
         if dice.number(2, "with state"):
-            document = {dice.pick(("status", "state", "result", "phase"), "state field"): dice.pick(_STATES, step), **document}
+            document = {dice.pick(("status", "state", "result", "phase"), "state field"): dice.pick(STATES, step), **document}
         if dice.number(2, "nested"):
             document = {dice.pick(("data", "response", "result_set", "payload", "body"), "envelope"): document}
         return json.dumps(document, indent=dice.pick((None, 2, 4), "indent")), "application/json"
