@@ -17,7 +17,7 @@ from mirage.phrases import Phrasebook
 from mirage.variety import Dice
 from mirage.watermark import LinkageStore
 
-ATTACKS = 400
+ATTACKS = 1200          # enough that chance alone does not cross the limit
 PIECE = 8               # characters: about one word
 MOST_SHARED = 0.45      # of all attacks. A rule built on that piece misses most of us
 
