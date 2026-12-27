@@ -39,6 +39,14 @@ class ProofStrengthTest(unittest.TestCase):
         strength = report.proof_strength(_entry(["/", "/about", "/contact"], verification=fp))
         self.assertIn("FALSE POSITIVE", strength.review)
 
+    def test_review_says_when_the_model_settled_nothing(self):
+        open_flag = Verification(False, "a crawler", "low", "gpt-x", unverified=True, note="no clear verdict")
+        by_rule = Verification(True, "none", "high", "heuristic", note="no answer; confirmed by the rule alone")
+        paths = ["/", "/about", "/contact"]
+        self.assertEqual(report.proof_strength(_entry(paths, verification=open_flag)).review,
+                         "NOT VERIFIED — no clear verdict")
+        self.assertIn("no answer", report.proof_strength(_entry(paths, verification=by_rule)).review)
+
 
 class RenderTest(unittest.TestCase):
     def test_header_and_honest_limits_are_always_present(self):

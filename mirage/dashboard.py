@@ -830,8 +830,11 @@ def _verify_chip(verification: Verification | None) -> str:
     if verification is None:
         return ""
     if verification.upheld:
-        return ('<span class="verify ok" title="a second, skeptical pass could not explain it away">'
-                'flag verified</span>')
+        title = verification.note or "a second, skeptical pass could not explain it away"
+        label = "flag verified by rule only" if verification.note else "flag verified"
+        return f'<span class="verify ok" title="{html.escape(title)}">{label}</span>'
+    if verification.unverified:
+        return f'<span class="verify fp" title="{html.escape(verification.note)}">flag not verified</span>'
     return (f'<span class="verify fp" title="{html.escape(verification.benign_explanation)}">'
             'possible false positive</span>')
 
@@ -930,7 +933,12 @@ def _reasoning(incident: Incident, campaign: str | None,
     line = "past the 0.50 line, so flagged as an attacker" if verdict.is_attacker else "below the 0.50 line, so left alone"
     steps.append(f"Added the signals up to {verdict.score:.2f} of 1.00 — {line}.")
     if verification is not None:
-        if verification.upheld:
+        if verification.unverified:
+            steps.append(f"The second check settled nothing: {verification.note}. "
+                         f"Treat the flag as unverified ({verification.benign_explanation}).")
+        elif verification.upheld and verification.note:
+            steps.append(f"The second check: {verification.note} — flag upheld.")
+        elif verification.upheld:
             steps.append("A second, skeptical pass tried to explain it away as benign and could not — flag upheld.")
         else:
             steps.append("A second, skeptical pass found a plausible benign explanation "

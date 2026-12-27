@@ -85,6 +85,23 @@ class VerificationRenderTests(unittest.TestCase):
         self.assertIn("possible false positive", page)
         self.assertIn("an uptime monitor probing links", page)
 
+    def test_an_unsettled_review_is_not_called_a_false_positive(self):
+        verification = Verification(False, "a crawler", "low", "m", unverified=True, note="no <clear> verdict")
+        page = render([_flagged()], assessments={"actor 01": self._ASSESSMENT},
+                      verifications={"actor 01": verification})
+        self.assertIn("flag not verified", page)
+        self.assertIn("no &lt;clear&gt; verdict", page)
+        self.assertNotIn("no <clear> verdict", page)
+        self.assertNotIn("possible false positive</span>", page)
+
+    def test_the_card_says_when_only_the_rule_confirmed(self):
+        verification = Verification(True, "none", "high", "heuristic", note="the second model did not answer")
+        page = render([_flagged()], assessments={"actor 01": self._ASSESSMENT},
+                      verifications={"actor 01": verification})
+        self.assertIn("flag verified by rule only", page)
+        self.assertIn("the second model did not answer", page)
+        self.assertNotIn("tried to explain it away", page)
+
 
 class DecoyPreviewTests(unittest.TestCase):
     def test_the_card_previews_the_decoy_body(self):
