@@ -8,8 +8,9 @@ from mirage.actuator import RELEASE_SECONDS, Actuator, FakeAppUse, Outcome, Enfo
 from mirage.dashboard import render
 from mirage.directives import CAN_DECOY, CAN_SLOW, DirectiveFeed, DirectiveStore, Kind
 from mirage.edge import Edge, Proxied
-from mirage.fakeapp import FakeApp
+from mirage.fakeapp import FakeApp, _invented
 from mirage.response import Stance
+from mirage.variety import Dice
 from mirage.watermark import Link
 from tests.test_actuator import ATTACKER, NOW, OFFICE, ActuatorCase, _benign, _hostile
 from tests.test_console_guard import TOKEN, ConsoleCase
@@ -66,10 +67,40 @@ class ContentTests(unittest.TestCase):
         self.assertIn(b"<form", ask(fake(), "/admin").body)
 
     def test_a_guess_misses_as_it_would_in_an_app(self):
-        for path in ("/backup.zip", "/server-status", "/.git/config", "/x/y/z"):
-            self.assertEqual(ask(fake(), path).status, 404, path)
-        self.assertEqual(ask(fake(), "/api/a/b/c").status, 404)
+        self.assertEqual(ask(fake(), "/logo.png").status, 404)
         json.loads(ask(fake(), "/api/a/b/c").body)
+
+    def test_a_word_list_comes_back_with_finds_that_mean_nothing(self):
+        guesses = [f"/{word}{number}" for word in ("backup", "old", "test", "private") for number in range(100)]
+        finds = []
+        for _ in range(12):
+            app = fake()
+            found = {guess for guess in guesses if ask(app, guess).status != 404}
+            self.assertEqual(found, {guess for guess in guesses if ask(app, guess).status != 404})   # asked again
+            self.assertTrue(0.01 < len(found) / len(guesses) < 0.3, len(found))
+            finds.append(frozenset(found))
+        self.assertEqual(len(set(finds)), 12)
+
+    def test_a_crawler_never_reaches_the_end(self):
+        for _ in range(12):
+            app, waiting, seen = fake(), ["/"], set()
+            while len(seen) < 300:
+                path = waiting.pop(0)                       # raises when there is nothing left to follow
+                if path in seen:
+                    continue
+                seen.add(path)
+                answer = ask(app, path)
+                self.assertEqual(answer.status, 200, path)
+                waiting += re.findall(r'<a href="([^"]+)"', answer.body.decode())
+
+    def test_an_invented_address_belongs_to_one_attack(self):
+        for _ in range(20):
+            app = fake()
+            link = re.findall(r'<a href="(/[^"]*\d{4,}[^"]*)"', ask(app, "/").body.decode())[0]
+            mine, digit = app._episodes.of(ATTACKER), re.search(r"\d", link).group()
+            self.assertTrue(_invented(mine, link), link)
+            self.assertFalse(_invented(mine, link.replace(digit, "7" if digit != "7" else "8", 1)), link)
+            self.assertFalse(_invented(Dice(), link), link)
 
     def test_paths_he_was_already_served_go_on_existing(self):
         app = fake()
@@ -77,7 +108,7 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(ask(app, "/shop/cart").status, 200)
         self.assertIn(b'href="/shop/cart"', ask(app, "/").body)
         # fixed when he arrives: what he asks for afterwards does not come true by asking
-        self.assertEqual(ask(app, "/secret-area", served=["/secret-area"]).status, 404)
+        self.assertTrue(any(ask(app, f"/later{number}", served=[f"/later{number}"]).status == 404 for number in range(20)))
 
     def test_what_he_sends_comes_back_escaped(self):
         nasty = '/a"><b x=1>'
@@ -87,7 +118,7 @@ class ContentTests(unittest.TestCase):
     def test_odd_requests_do_not_break_it(self):
         for path in ("", "//", "/%ff%fe", "/" + "a" * 9000, "/api//", "/api/orders/" + "9" * 400, "/\udcff"):
             for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-                self.assertIn(ask(fake(), path, method).status, (200, 201, 204, 401, 404), (method, path[:20]))
+                self.assertIn(ask(fake(), path, method).status, (200, 201, 204, 401, 403, 404), (method, path[:20]))
 
 
 class EdgeDecoyTests(EnforcementCase):

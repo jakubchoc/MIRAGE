@@ -54,7 +54,8 @@ class UnpredictableTests(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         store = LinkageStore(Path(directory.name) / "lure.db")
         cls.addClassCleanup(store.close)
-        cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step")}
+        cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step",
+                                                                 "invented address", "invented page")}
         lure = AgentLure(store, Phrasebook(Path(directory.name) / "none.json"))
         app = FakeApp(lambda session: Dice().hex(16), lure)
         for attack in range(ATTACKS):
@@ -67,6 +68,9 @@ class UnpredictableTests(unittest.TestCase):
                 step = lure.advance({"path": where, "query": query}, who)
                 cls.surfaces[name].append(step.body)
                 path = step.next_path
+            links = re.findall(r'<a href="(/[^"]*\d{4,}[^"]*)"', app.answer(who, who, "GET", "/").body.decode())
+            cls.surfaces["invented address"].append(links[0])
+            cls.surfaces["invented page"].append(app.answer(who, who, "GET", links[0]).body.decode())
             for name, (method, asked) in FAKE_PAGES.items():
                 cls.surfaces[name].append(app.answer(who, who, method, asked).body.decode())
 

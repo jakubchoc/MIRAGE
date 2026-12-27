@@ -26,7 +26,7 @@ from urllib.parse import unquote
 
 from .answers import answer_of
 from .directives import mark_of
-from .walks import note_of
+from .visits import note_of
 from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, distance, extract_features, standardize
 
 # Payload shape, split by kind so two injection actors do not read as one: an SQL

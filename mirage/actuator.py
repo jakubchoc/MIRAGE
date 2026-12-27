@@ -34,9 +34,11 @@ to the fake app (mirage.fakeapp): the edge answers him itself and the real app n
 longer hears from him. The operator can end that for an address at any time
 (`release`), and MIRAGE does not send it back there for a day.
 
-Someone walking the agent lure sends nothing hostile while he walks, so his steps
-keep the hold alive too — a hold he already had, never a new one, and at most until
-MAX_CHASE_SECONDS after his last hostile request.
+The fake app makes an attacker look calm: a script that wanders through invented pages
+finds everything it asks for. So work that only a program does in there, a machine's
+pace or a step of the agent lure (mirage.visits), keeps the hold alive too — a hold he
+already had, never a new one, and at most until MAX_CHASE_SECONDS after his last hostile
+request. A person who was sent there by mistake does neither, and is out when the hold ends.
 
 What was done, and what was not and why, is kept per incident so the console can
 say it plainly. Deciding is not enforcing: without an edge reading the directives
@@ -54,7 +56,7 @@ from typing import TYPE_CHECKING
 
 from .directives import CAN_DECOY, CAN_SLOW, HOLD_MARKS, DirectiveStore, Kind, normalize_client
 from .response import Stance
-from .walks import walks
+from .visits import visits
 
 if TYPE_CHECKING:
     from .incident import Incident
@@ -64,7 +66,7 @@ HOLD_SECONDS = 600.0
 # Normal-looking requests this shortly before an attack are read as the same
 # client warming up, not as someone else behind the address.
 LEAD_IN_SECONDS = 120.0
-# How long after his last hostile request steps in the lure can still keep a client held.
+# How long after his last hostile request automated work in the fake app can still keep a client held.
 MAX_CHASE_SECONDS = 3600.0
 # How long the operator's "back to the real app" stands against a new decision.
 RELEASE_SECONDS = 86_400.0
@@ -148,10 +150,10 @@ class Actuator:
             listening = decoying = False
         spans = _hostile_spans(incidents)
         shared = _shared_addresses(incidents, spans, self._lead_in)
-        for address, walk in walks(incidents).items():
-            if address in spans and spans[address].decoy:
+        for address, visit in visits(incidents).items():
+            if visit.last_automated is not None and address in spans and spans[address].decoy:
                 span = spans[address]
-                span.last = max(span.last, min(walk.last, span.last + MAX_CHASE_SECONDS - self._hold))
+                span.last = max(span.last, min(visit.last_automated, span.last + MAX_CHASE_SECONDS - self._hold))
         decisions = {address: self._decide(address, span, address in shared, now, listening, decoying)
                      for address, span in spans.items()}
 
@@ -275,7 +277,7 @@ def _hostile_spans(incidents: list[Incident]) -> dict[str, _Span]:
         if not _calls_for_hold(incident) or len(addresses) != 1:
             continue
         # Steps in the lure are left out: walking is not hostile, and it has a limit of its own.
-        moments = [request.timestamp for request in incident.detection.requests if request.lure is None]
+        moments = [request.timestamp for request in incident.detection.requests if request.fake is None or not request.fake.step]
         if not moments:
             continue
         reason = f"{incident.response.label} {incident.detection.actor}"

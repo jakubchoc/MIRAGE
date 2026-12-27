@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from .answers import Answer
 
 if TYPE_CHECKING:
-    from .walks import LureNote
+    from .visits import FakeNote
 
 SENSITIVE_PATH = re.compile(
     r"admin|login|\.git|\.env|backup|wp-|phpmyadmin|secret|config|api|hidden|server-status"
@@ -89,8 +89,8 @@ class Request:
     # The HTTP method, when the log says. No feature reads it; it tells whether a
     # request's whole input is in its path (GET) or partly in a body the log does not show.
     method: str = field(default="", compare=False, repr=False)
-    # Which step of the agent lure this request reached (mirage.walks). No feature reads it.
-    lure: LureNote | None = field(default=None, compare=False, repr=False)
+    # Set when the edge answered this from the fake app (mirage.visits). No feature reads it.
+    fake: FakeNote | None = field(default=None, compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

@@ -56,7 +56,7 @@ from .agentlure import AgentLure
 from .actuator import Actuator
 from .appmodel import learn
 from .phrases import Phrasebook
-from .walks import duration, walks
+from .visits import duration, visits
 from .bodies import max_body_bytes_from_env
 from .fakeapp import FakeApp
 from .brain import Analyst, assess
@@ -75,7 +75,7 @@ from .connectors import (
 )
 from .dashboard import render
 from .decoy import mint
-from .directives import DirectiveFeed, DirectiveStore, following
+from .directives import MARK_DECOY, DirectiveFeed, DirectiveStore, following
 from .edge import (
     DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, ENV_TRUSTED_PROXIES, Edge, client_address, serve_edge,
     trusted_proxies,
@@ -1069,8 +1069,10 @@ def _request_logger(path: str):
             # Set by the edge itself, never from the request: on a directive it held
             # this one ("slow"), refused it ("refused"), or the path was closed ("blocked").
             **({"enforced": request["enforced"]} if request.get("enforced") else {}),
-            # A step of the agent lure: which one, and how long it was held (mirage.walks).
-            **({"lure": request["lure"]} if request.get("lure") else {}),
+            # An answer from the fake app: how long the request was held, and which step
+            # of the agent lure it was, if any (mirage.visits).
+            **({"held": round(request.get("held", 0.0), 2)} if request.get("enforced") == MARK_DECOY else {}),
+            **({"lure_step": request["lure_step"]} if request.get("lure_step") else {}),
             # What the app answered: body size, time taken, names of tell-tale patterns
             # (mirage.answers) — never the body itself.
             **(request["answer"].fields() if isinstance(request.get("answer"), Answer) else {}),
@@ -1158,14 +1160,14 @@ _WALK_ALERT_STEPS = 3
 
 def _announce_walks(incidents, notifier: Notifier, told: set[str]) -> None:
     """One alert per walk; the address can earn another once it has left the view."""
-    walked = walks(incidents)
+    walked = {address: visit for address, visit in visits(incidents).items() if visit.steps}
     told.intersection_update(walked)      # in place: the caller keeps this set
-    for address, walk in walked.items():
-        if walk.steps >= _WALK_ALERT_STEPS and address not in told:
+    for address, visit in walked.items():
+        if visit.steps >= _WALK_ALERT_STEPS and address not in told:
             told.add(address)
-            notifier.tell(f"TRAPPED {address} — an automated client is {walk.steps} steps into the lure, "
-                          f"held {duration(walk.held)} so far. The console keeps count.",
-                          "lure_walked", address=address, steps=walk.steps)
+            notifier.tell(f"TRAPPED {address} — an automated client is {visit.steps} steps into the lure, "
+                          f"held {duration(visit.held)} so far. The console keeps count.",
+                          "lure_walked", address=address, steps=visit.steps)
 
 
 def _known_actors() -> ActorMemory | None:
