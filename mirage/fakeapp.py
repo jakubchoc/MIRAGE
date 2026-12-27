@@ -5,16 +5,23 @@ answers them from here. He gets plausible pages, an API with records in it, a
 login that never lets him in, and a forgotten configuration file whose password
 is a mark of ours. None of it is real, and the real app never hears from him.
 
-Two rules decide what may appear in an answer:
+Three rules decide what may appear in an answer:
 
   nothing real       Only invented content. The one thing taken from the defended
                      app is which paths THIS client was already served before he
                      was decoyed: those go on existing for him, so the site does
                      not fall apart under his hands. He learns nothing from it.
-  always the same    An answer depends on the install secret, the client and the
-                     path. Asking twice gives the same thing, as an app would;
-                     another client, or another install, gets something else, so
-                     there is no fixed page to recognise MIRAGE by.
+  the same while     Within one attack the same question gets the same answer, as
+  it lasts           it would from an app.
+  never the same     Every attack throws its own dice (mirage.variety): the markup,
+  again              the names of fields and settings, the records, the wording of
+                     errors. Whoever has read this file, or met the fake app before,
+                     has nothing to compare the next one with. Do not add a fixed
+                     string that shows in an answer; tests/test_unpredictable.py
+                     fails when all answers share one.
+
+Its pages and the configuration file can also carry the opening of the agent lure
+(mirage.agentlure). The edge serves the steps that follow.
 
 No model is asked and nothing is looked up: this runs in the request path.
 
@@ -24,20 +31,21 @@ attackers, and for the minutes until a hold ends.
 """
 from __future__ import annotations
 
-import hmac
 import html
 import json
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from hashlib import sha256
+from datetime import date, timedelta
+from typing import Protocol
 from urllib.parse import unquote
+
+from .variety import Dice, Episodes
 
 _MAX_CLIENTS = 1024
 _MAX_KNOWN = 200
-_RECORDS = 12
 _MAX_TITLE = 60
 
 _API = re.compile(r"(^|/)(api|rest|graphql|v\d+)(/|$)|\.json$", re.IGNORECASE)
@@ -48,9 +56,52 @@ _CONFIG = re.compile(r"(^|/)(\.env(\.[a-z]+)?|(config|settings|credentials|secre
                      re.IGNORECASE)
 _ASSET = re.compile(r"\.(css|js|map|png|jpe?g|gif|svg|ico|webp|woff2?)$", re.IGNORECASE)
 
-_ADJECTIVES = ("Standard", "Compact", "Classic", "Extended", "Basic", "Premium", "Light", "Double")
-_NOUNS = ("package", "plan", "bundle", "unit", "set", "kit", "order", "item")
-_STATES = ("active", "pending", "archived", "active", "active")
+_ADJECTIVES = ("Standard", "Compact", "Classic", "Extended", "Basic", "Premium", "Light", "Double", "Blue", "Northern",
+               "Urban", "Quiet", "Rapid", "Solid", "Open", "Prime", "Early", "Global", "Micro", "Alpine", "Silver", "Smart")
+_NOUNS = ("package", "plan", "bundle", "unit", "set", "kit", "order", "item", "sample", "module", "series", "pass",
+          "license", "report", "contract", "batch", "case", "parcel", "ticket", "lot", "route", "slot")
+_STATES = (("active", "pending", "archived"), ("open", "closed", "on hold"), ("new", "paid", "cancelled"),
+           ("ACTIVE", "INACTIVE", "DRAFT"), ("enabled", "disabled", "review"), ("live", "draft", "retired"))
+_LISTS = ("data", "items", "results", "records", "rows", "entries", "content", "list", "values", "elements")
+_COUNTS = ("total", "count", "totalCount", "total_items", "size", "totalElements", "found", "n")
+_NAMES = ("name", "title", "label", "displayName", "description", "subject")
+_STATUS = ("status", "state", "phase", "stage", "condition")
+_OWNERS = ("owner", "createdBy", "user", "assignee", "contact", "author", "holder")
+_AMOUNTS = ("amount", "price", "total", "value", "cost", "balance", "sum")
+_DATES = ("created", "createdAt", "updated_at", "date", "modified", "since")
+_PEOPLE = ("anna", "ben", "carl", "dana", "emil", "eva", "felix", "greta", "hugo", "ida", "ivan", "jana", "karl", "lena",
+           "marek", "nina", "oscar", "paul", "petra", "rosa", "sam", "tara", "tom", "vera", "will", "zoe", "adam", "lucy")
+_META = ("version", "build", "release", "app-version", "revision", "generator-version", "ui", "api-level")
+_ENTRANCES = ("/login", "/signin", "/sign-in", "/my/login", "/auth/login", "/user/login", "/admin", "/dashboard")
+_NOT_FOUND = ("not found", "Not Found", "resource not found", "no such resource", "unknown route", "Nothing here",
+              "The requested page does not exist", "no match", "page not found")
+_NO_LOGIN = ("invalid credentials", "Wrong user name or password", "authentication failed", "Unauthorized",
+             "login failed", "bad username or password", "The details you entered are not correct", "access denied")
+_ERRORS = ("error", "message", "msg", "detail", "reason", "title", "errorMessage")
+_SIGN_IN = ("Sign in", "Log in", "Login", "Member login", "Account access", "Welcome back", "Staff sign-in")
+_USER = ("username", "email", "login", "user", "account", "j_username", "userName")
+_PASS = ("password", "pass", "passwd", "pwd", "secret", "j_password")
+# Settings a developer leaves behind. Which are there, and in what order, is thrown.
+_SECRET_NAMES = ("API_SECRET", "SERVICE_TOKEN", "DB_PASSWORD", "ADMIN_PASSWORD", "AUTH_SECRET", "CLIENT_SECRET",
+                 "BACKUP_KEY", "SMTP_PASS", "JWT_KEY", "STORAGE_SECRET", "INTERNAL_TOKEN", "ACCESS_KEY", "QUEUE_PASSWORD")
+_USER_NAMES = ("API_USER", "SERVICE_ACCOUNT", "DB_USER", "ADMIN_USER", "CLIENT_ID", "SMTP_USER", "STORAGE_ACCOUNT", "LOGIN")
+_URL_NAMES = ("INTERNAL_URL", "ADMIN_URL", "SERVICE_ENDPOINT", "BACKEND", "API_BASE", "CALLBACK_URL", "HEALTH_URL")
+_FILLER = (  # no addresses: an invented domain is either someone's or a giveaway
+           ("APP_ENV", ("production", "prod", "staging", "live")), ("LOG_LEVEL", ("info", "warn", "error", "debug")),
+           ("PORT", ("3000", "8000", "8080", "5000", "9090")), ("DEBUG", ("false", "0", "true", "off")),
+           ("CACHE_TTL", ("60", "300", "3600", "900")), ("TIMEZONE", ("UTC", "Europe/London", "Europe/Berlin")),
+           ("DB_HOST", ("db", "localhost", "postgres", "mysql", "10.0.3.12")), ("WORKERS", ("2", "4", "8", "auto")),
+           ("LOCALE", ("en", "en_US", "en-GB", "de")), ("RATE_LIMIT", ("100", "600", "1000")),
+           ("QUEUE", ("default", "jobs", "redis")), ("FEATURE_EXPORT", ("1", "true", "enabled")),
+           ("NODE_ENV", ("production", "staging")), ("MAX_UPLOAD", ("10M", "25M", "50M")), ("HOST", ("0.0.0.0", "127.0.0.1")),
+           ("SESSION_HOURS", ("8", "12", "24", "72")), ("REGION", ("eu-west-1", "eu-central-1", "us-east-1")),
+           ("THEME", ("light", "dark", "default")), ("TRACING", ("off", "on", "0")), ("BACKUPS", ("daily", "weekly", "7")),
+           ("CURRENCY", ("EUR", "USD", "GBP", "CZK")), ("PAGE_SIZE", ("20", "25", "50")), ("TIMEOUT", ("15", "30", "60")),
+           ("MAINTENANCE", ("off", "false", "no")), ("CDN", ("on", "off")), ("RETRIES", ("3", "5")))
+_ACCOUNTS = ("svc", "app", "backend", "deploy", "sync", "report", "batch", "integration", "worker", "importer")
+# What stands in front of a mark. It must end in something that is not a hex digit,
+# because a mark is found again as sixteen of them in a row (mirage.watermark).
+_MARK_LEADS = ("", "", "sk-", "tok_", "key-", "s.", "pk_", "live_", "v1.", "x-", "p@", "T-")
 
 
 @dataclass(frozen=True)
@@ -61,12 +112,23 @@ class FakeAnswer:
     headers: tuple[tuple[str, str], ...] = ()
 
 
+class Lure(Protocol):
+    def invite(self, session: str) -> tuple[str, str]: ...
+    def place(self, page: str, session: str) -> str: ...
+
+
+class Marks(Protocol):
+    def __call__(self, session: str) -> str: ...
+
+
 class FakeApp:
-    def __init__(self, secret: bytes, plant: Callable[[str], str]):
+    def __init__(self, plant: Marks, lure: Lure | None = None, episodes: Episodes | None = None):
         """`plant` returns the mark for a session, recorded so that its later use
         by anyone else is recognised (mirage.watermark)."""
-        self._secret = secret
         self._plant = plant
+        self._since = date.today()
+        self._lure = lure
+        self._episodes = episodes if episodes is not None else Episodes()
         self._known: OrderedDict[str, frozenset[str]] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -74,25 +136,27 @@ class FakeApp:
                served_before: Iterable[str] = ()) -> FakeAnswer:
         """The answer to one request. `served_before` — paths the real app already
         served this client — is read only the first time he is seen here."""
+        dice = self._episodes.of(client)
         path = _plain(path)
         known = self._remembered(client, served_before)
         api = bool(_API.search(path)) or ("json" in accept.lower() and "html" not in accept.lower())
         if method == "OPTIONS":
             return FakeAnswer(204, "", b"", (("Allow", "GET, HEAD, POST, OPTIONS"),))
         if _CONFIG.search(path) and "/.git/" not in path:      # a git config holds no passwords
-            return self._config(session, path)
+            return self._config(dice, session, path)
         if _LOGIN.search(path) and method not in ("GET", "HEAD"):
-            return _json(401, {"error": "invalid credentials"}) if api else _page(
-                401, "Sign in", "<p>Wrong user name or password.</p>" + _LOGIN_FORM)
+            return self._refusal(dice, session, 401, _NO_LOGIN, api, with_form=True)
+        if _ASSET.search(path) and path not in known:
+            return self._refusal(dice, session, 404, _NOT_FOUND, api)
         if _ASSET.search(path):
-            return _asset(path) if path in known else _missing(api)
-        if api:
-            return self._api(client, method, path) if path in known or _is_collection(path) else _missing(api)
-        if _LOGIN.search(path) or _ADMIN.search(path):
-            return _page(200, "Sign in", _LOGIN_FORM)
-        if path == "/" or path in known:
-            return self._page(client, path, known)
-        return _missing(api)
+            return self._asset(dice, session, path)
+        if api and (path in known or _is_collection(path)):
+            return self._api(dice, method, path)
+        if not api and (_LOGIN.search(path) or _ADMIN.search(path)):
+            return self._page(dice, session, 200, dice.pick(_SIGN_IN, "sign in"), _form(dice))
+        if not api and (path == "/" or path in known):
+            return self._listing(dice, session, path, known)
+        return self._refusal(dice, session, 404, _NOT_FOUND, api)
 
     def _remembered(self, client: str, served_before: Iterable[str]) -> frozenset[str]:
         with self._lock:
@@ -107,55 +171,125 @@ class FakeApp:
                 self._known.move_to_end(client)
             return known
 
-    def _config(self, session: str, path: str) -> FakeAnswer:
-        # The address points back at this site: following it brings him to us again,
-        # and following it from somewhere else is the link we are after.
-        mark = self._plant(session)
-        fields = {"SERVICE_USER": "svc_app", "SERVICE_SECRET": mark, "INTERNAL_URL": f"/internal/{mark}"}
+    def _config(self, dice: Dice, session: str, path: str) -> FakeAnswer:
+        """Someone's forgotten settings: a mark for a password, among ordinary lines."""
+        mark = dice.pick(_MARK_LEADS, "lead") + self._plant(session) + dice.hex(dice.number(5, "more") * 4, "tail")
+        account = dice.pick(_ACCOUNTS, "account") + dice.pick(("", "_app", "-01", "_prod", ".service"), "suffix")
+        lines = [(dice.pick(_USER_NAMES, "user name"), account), (dice.pick(_SECRET_NAMES, "secret name"), mark)]
+        if dice.number(2, "with url"):
+            # It points back at this site: following it from elsewhere is a link too.
+            lines.append((dice.pick(_URL_NAMES, "url name"), f"/{dice.pick(_ACCOUNTS, 'url')}/{mark}"))
+        lines += [(name, dice.pick(values, "filler", name)) for name, values in
+                  dice.some(_FILLER, 2 + dice.number(6, "filler count"), "filler")]
+        lines = dice.some(lines, len(lines), "order")
+        note = self._lure.invite(session)[0] if self._lure is not None else ""
         if path.lower().endswith(".json"):
-            return _json(200, {name.lower(): value for name, value in fields.items()})
-        body = "".join(f"{name}={value}\n" for name, value in fields.items())
-        return FakeAnswer(200, "text/plain; charset=utf-8", body.encode("utf-8"))
+            lower = dice.number(2, "case")
+            fields = {name.lower() if lower else name: value for name, value in lines}
+            if note:
+                fields[dice.pick(("_comment", "//", "note", "_readme", "$info", "remarks", "about", "_doc", "hint"), "note name")] = note
+            return _json(200, fields, dice)
+        joint = ": " if path.lower().endswith((".yml", ".yaml")) else "="
+        quote = dice.pick(("", "", '"'), "quote")
+        text = [f"{name}{joint}{quote}{value}{quote}" for name, value in lines]
+        if note:
+            text.insert(dice.number(len(text) + 1, "note place"), f"# {note}")
+        return FakeAnswer(200, "text/plain; charset=utf-8", ("\n".join(text) + "\n").encode("utf-8"))
 
-    def _api(self, client: str, method: str, path: str) -> FakeAnswer:
+    def _api(self, dice: Dice, method: str, path: str) -> FakeAnswer:
         parent, _, last = path.rstrip("/").rpartition("/")
         if method == "DELETE":
             return FakeAnswer(204, "", b"")
         if method not in ("GET", "HEAD"):
-            identifier = self._number(client, path, "new", 9000) + 1000
-            return _json(201 if method == "POST" else 200, {"id": identifier, "status": "ok"})
+            return _json(201 if method == "POST" else 200,
+                         {"id": dice.number(90_000, path, "new") + 100,
+                          dice.pick(_STATUS, "status"): dice.pick(("ok", "created", "saved", "accepted", "done"), "saved")},
+                         dice)
         if last.isdigit():
-            return _json(200, self._record(client, parent, int(last)))
-        first = self._number(client, path, "first", 400) + 1
-        records = [self._record(client, path.rstrip("/"), first + index) for index in range(_RECORDS)]
-        return _json(200, {"data": records, "total": _RECORDS + self._number(client, path, "total", 300)})
+            return _json(200, self._record(dice, parent, int(last[:12])), dice)
+        first = dice.number(4000, path, "first") + 1
+        records = [self._record(dice, path.rstrip("/"), first + index)
+                   for index in range(4 + dice.number(17, path, "how many"))]
+        if dice.number(4, "bare list") == 0:
+            return _json(200, records, dice)
+        return _json(200, {dice.pick(_LISTS, "list"): records,
+                           dice.pick(_COUNTS, "count"): len(records) + dice.number(900, path, "count")}, dice)
 
-    def _record(self, client: str, collection: str, identifier: int) -> dict:
-        key = f"{collection}/{identifier}"
-        return {
-            "id": identifier,
-            "name": f"{_ADJECTIVES[self._number(client, key, 'adjective', len(_ADJECTIVES))]} "
-                    f"{_NOUNS[self._number(client, key, 'noun', len(_NOUNS))]}",
-            "status": _STATES[self._number(client, key, "state", len(_STATES))],
-            "owner": f"user{self._number(client, key, 'owner', 9000) + 1000}@example.com",
-            "amount": round(self._number(client, key, "amount", 50_000) / 100 + 5, 2),
-        }
+    def _record(self, dice: Dice, collection: str, identifier: int) -> dict:
+        key = (collection, identifier)
+        fields = [
+            (dice.pick(_NAMES, "name"), f"{dice.pick(_ADJECTIVES, *key, 1)} {dice.pick(_NOUNS, *key, 2)}"),
+            (dice.pick(_STATUS, "status"), dice.pick(dice.pick(_STATES, "states"), *key, 3)),
+            (dice.pick(_OWNERS, "owner"), f"{dice.pick(_PEOPLE, *key, 4)}{dice.pick(('.', '_', '-'), 'joint')}"
+                                          f"{dice.base36(1 + dice.number(5, 'handle'), *key, 5)}"),
+            (dice.pick(_AMOUNTS, "amount"), round(dice.number(90_000, *key, 6) / 100 + 3, 2)),
+            (dice.pick(_DATES, "date"), (self._since - timedelta(days=dice.number(700, *key, 7))).isoformat()),
+        ]
+        return {"id": identifier, **dict(dice.some(fields, 2 + dice.number(4, "width"), "fields"))}
 
-    def _page(self, client: str, path: str, known: frozenset[str]) -> FakeAnswer:
-        links = [link for link in sorted(known) if link != "/" and not _ASSET.search(link)][:8] or ["/login"]
-        rows = "".join(f"<li>{html.escape(record['name'])} — {record['amount']:.2f}</li>"
-                       for record in (self._record(client, path, index + 1) for index in range(5)))
-        nav = "".join(f'<li><a href="{html.escape(link, quote=True)}">{html.escape(_title(link))}</a></li>'
-                      for link in links)
-        return _page(200, _title(path), f"<nav><ul>{nav}</ul></nav><ul>{rows}</ul>")
+    def _listing(self, dice: Dice, session: str, path: str, known: frozenset[str]) -> FakeAnswer:
+        links = [link for link in sorted(known) if link != "/" and not _ASSET.search(link)][:8] or [
+            dice.pick(_ENTRANCES, "entrance")]
+        nav = "".join(f'<a href="{html.escape(link, quote=True)}">{html.escape(_label(link, dice))}</a> ' for link in links)
+        names = [f"{dice.pick(_ADJECTIVES, path, index, 1)} {dice.pick(_NOUNS, path, index, 2)}"
+                 for index in range(3 + dice.number(7, path, "rows"))]
+        style = dice.number(4, "rows as")
+        if style == 0:
+            rows = "<ul>" + "".join(f"<li>{name}</li>" for name in names) + "</ul>"
+        elif style == 1:
+            rows = "<table>" + "".join(f"<tr><td>{name}</td><td>{dice.number(9000, path, name) / 100:.2f}</td></tr>"
+                                       for name in names) + "</table>"
+        elif style == 2:
+            rows = "".join(f"<article><h2>{name}</h2></article>" for name in names)
+        else:
+            rows = f"<p>{', '.join(names)}.</p>"
+        bar = dice.pick(("nav", "header", "div", "aside"), "bar")
+        return self._page(dice, session, 200, _title(path), f"<{bar}>{nav}</{bar}>{rows}")
 
-    def _number(self, client: str, path: str, what: str, below: int) -> int:
-        message = f"fakeapp:{client}:{path}:{what}".encode("utf-8", "replace")
-        return int.from_bytes(hmac.new(self._secret, message, sha256).digest()[:8], "big") % below
+    def _refusal(self, dice: Dice, session: str, status: int, words: tuple[str, ...], api: bool,
+                 with_form: bool = False) -> FakeAnswer:
+        text = dice.pick(words, status, "words")
+        if api:
+            fields: dict = {dice.pick(_ERRORS, "error field"): text}
+            if dice.number(2, "with code"):
+                fields[dice.pick(("status", "code", "statusCode"), "code field")] = status
+            return _json(status, fields, dice)
+        return self._page(dice, session, status, text, _form(dice) if with_form else "")
+
+    def _page(self, dice: Dice, session: str, status: int, title: str, inner: str) -> FakeAnswer:
+        title = html.escape(title)
+        line = dice.pick(("", "\n", "\n  "), "line")
+        box = dice.pick(("main", "div", "section"), "box")
+        name = f'{dice.pick(("class", "id"), "attribute")}="{dice.pick(_NOUNS, "class")}-{dice.base36(4, "class")}"'
+        extra = "".join(line + tag for tag in dice.some((
+            '<meta charset="utf-8">', '<meta name="viewport" content="width=device-width, initial-scale=1">',
+            f'<link rel="stylesheet" href="/{dice.base36(8, "css")}.css">', '<meta name="robots" content="noindex">',
+            f'<meta name="{dice.pick(_META, "meta")}" content="{dice.number(9, "major")}.{dice.number(40, "minor")}">'),
+            1 + dice.number(4, "head"), "head"))
+        page = (f'<!DOCTYPE html>{line}<html{dice.pick(("", " lang=en", chr(32) + "lang=" + chr(34) + "en" + chr(34)), "lang")}>'
+                f"<head>{extra}{line}<title>{title}</title>{line}</head>{line}<body>{line}<{box} {name}>"
+                f"<h1>{title}</h1>{line}{inner}</{box}>{line}</body></html>\n")
+        if self._lure is not None:
+            page = self._lure.place(page, session)
+        return FakeAnswer(status, "text/html; charset=utf-8", page.encode("utf-8", "replace"))
+
+    def _asset(self, dice: Dice, session: str, path: str) -> FakeAnswer:
+        if path.lower().endswith(".css"):
+            text = (f".{dice.pick(_NOUNS, 'css')}{{margin:{dice.number(40, 'margin')}px;"
+                    f"color:#{dice.hex(6, 'colour')}}}\n")
+            return FakeAnswer(200, "text/css", text.encode("ascii"))
+        if path.lower().endswith(".js"):
+            text = f"var {dice.pick(_NOUNS, 'js')}_{dice.base36(5, 'js')}={dice.number(10 ** 6, 'js')};\n"
+            return FakeAnswer(200, "text/javascript", text.encode("ascii"))
+        return self._refusal(dice, session, 404, _NOT_FOUND, False)
 
 
-_LOGIN_FORM = ('<form method="post" action="/login"><label>User name <input name="username"></label>'
-               '<label>Password <input name="password" type="password"></label><button>Sign in</button></form>')
+def _form(dice: Dice) -> str:
+    user, password = dice.pick(_USER, "user field"), dice.pick(_PASS, "password field")
+    return (f'<form method="post" action="/{dice.pick(("login", "signin", "auth", "session"), "action")}">'
+            f'<input name="{user}" placeholder="{dice.pick(("User name", "E-mail", "Login", "Account"), "hint")}">'
+            f'<input name="{password}" type="password">'
+            f'<button>{dice.pick(("Sign in", "Log in", "Continue", "Enter", "Submit"), "button")}</button></form>')
 
 
 def _plain(path: str) -> str:
@@ -172,24 +306,11 @@ def _title(path: str) -> str:
     return words[:_MAX_TITLE].capitalize() or "Home"
 
 
-def _page(status: int, title: str, inner: str) -> FakeAnswer:
-    title = html.escape(title)
-    text = (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title></head>'
-            f"<body><h1>{title}</h1>{inner}</body></html>\n")
-    return FakeAnswer(status, "text/html; charset=utf-8", text.encode("utf-8", "replace"))
+def _label(link: str, dice: Dice) -> str:
+    return dice.pick(_SIGN_IN, "sign in") if _LOGIN.search(link) else _title(link)
 
 
-def _json(status: int, document: dict) -> FakeAnswer:
-    return FakeAnswer(status, "application/json", json.dumps(document).encode("utf-8"))
-
-
-def _missing(api: bool) -> FakeAnswer:
-    return _json(404, {"error": "not found"}) if api else _page(404, "Not found", "")
-
-
-def _asset(path: str) -> FakeAnswer:
-    if path.lower().endswith(".css"):
-        return FakeAnswer(200, "text/css", b"body{font-family:sans-serif;margin:2rem}\n")
-    if path.lower().endswith(".js"):
-        return FakeAnswer(200, "text/javascript", b'"use strict";\n')
-    return _missing(False)
+def _json(status: int, document: object, dice: Dice) -> FakeAnswer:
+    separators = dice.pick((None, (",", ":")), "json spacing")
+    text = json.dumps(document, indent=dice.pick((None, None, 2, 4), "json indent"), separators=separators)
+    return FakeAnswer(status, "application/json", text.encode("utf-8"))

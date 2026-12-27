@@ -410,10 +410,18 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
 - **What he gets:** pages, API records, a login that lets nobody in, and a
   forgotten configuration file whose password is a mark. If that password comes
   back from another address, the edge recognises it and prints `MARK REUSED`.
-- **Nothing real in it.** The content is invented, keyed by the install secret, the
-  client and the path: asking twice gives the same answer, and no two installs
-  look alike. The only thing it takes over is which paths he had already been
+- **Nothing real in it.** The content is invented. During one attack asking twice
+  gives the same answer. The only thing it takes over is which paths he had already been
   served himself, so the site does not fall apart under his hands.
+- **Never the same twice.** This code is public, so whoever attacks you may have read
+  it. Every attack therefore gets its own page markup, field names, records, error
+  texts and waiting times, thrown from random numbers that exist only in memory.
+- **A chase without an end.** The pages carry a line people do not see and an AI agent
+  does: what it needs is one more request away. Every step leads to another. The
+  console shows how far it walked and how long it waited. Configure a model
+  (`MIRAGE_LLM_*`) and it writes the wording, kept only on your server and replaced
+  daily; without one it is put together from public word lists. An agent that refuses
+  every instruction in web content walks past. See [docs/agent-lure.md](docs/agent-lure.md).
 - **The same narrow rules as slowing:** one address, a confidently hostile verdict,
   never an address that also shows normal traffic, `MIRAGE_TRUSTED_PROXIES`
   declared, your **Approve** in Advisor mode, and over ten minutes after his last
@@ -711,7 +719,7 @@ DEPLOY.md               one-command Docker deploy + settings
 Dockerfile / docker-compose.yml / .env.example   self-host: edge + console
 docs/
   deception.md          pillar-2 canary/deception design
-  agent-lure.md         design: instruction injection that only an AI attacker bites (unguessable from this public repo)
+  agent-lure.md         the endless chase only an AI attacker walks, and why reading this repo does not help him
   watermarking.md       recon->exploit linkage design + honest prior art
   prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
   sample-report.md      an example incident report (what `mirage report` produces)
@@ -730,6 +738,9 @@ mirage/                 the detection spine (pillar 1, runnable)
   memory.py             remember actors across time — recognize the one who returns (SQLite)
   watermark.py          per-session recon watermark — link a later exploit back to its recon
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
+  variety.py            never the same twice: the random source behind everything we fake
+  phrases.py            the lure's wording, written by your model and kept on your server
+  walks.py              how far each decoyed client walked into the lure
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
   bodies.py             read a request body whole and exactly once, or refuse the request
   fakeapp.py            what a decoyed attacker is answered by instead of the real app

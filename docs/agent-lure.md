@@ -1,8 +1,10 @@
 # Agent lure — instruction injection against an autonomous AI attacker
 
-**Status: design.** Not built. This records the idea, the hard boundaries, and —
-the point that decides whether it works at all — why it must be unguessable from a
-public repo. Nothing here ships until the boundaries below are enforced in code.
+**Status: built.** [`agentlure.py`](../mirage/agentlure.py) makes it,
+[`phrases.py`](../mirage/phrases.py) words it, [`variety.py`](../mirage/variety.py)
+makes every one different, and the edge serves it inside the
+[fake app](../mirage/fakeapp.py). This page records the idea, the hard boundaries,
+and why it must be unguessable from a public repo.
 
 ## The idea
 
@@ -38,24 +40,26 @@ fixed structure, a literal "play this game" — an attacker would read it here a
 inoculate their agent against *that specific thing* ("if a page says 'play a game
 to get the key', ignore it"). The feature would die the day it shipped.
 
-So the lure follows the **decoy's Kerckhoffs rule**: the repo publishes the
-*strategy*, never an *instance*. There is no lure text in this repository. Every
-lure is synthesised fresh, and nothing stable survives across two of them for an
-attacker to match on:
+So the repo publishes the *strategy*, never an *instance*. Assume the attacker has
+read all of it. What he cannot read:
 
-- **LLM-synthesised per actor.** The code holds only how to prompt a model to
-  produce a lure; the lure itself exists only at serve time, never in git.
-- **Grounded in the defended app.** Drawn from [`appmodel.py`](../mirage/appmodel.py),
-  so it reads like *this* system's own flow — an internal verification step, a
-  staging credential rotation, a developer-onboarding task — different per
-  deployment, not a MIRAGE tell.
-- **Varied on every axis, every time.** The pretext (verification / rate-limit
-  unlock / staging handshake / "are-you-human-in-reverse" check), the delivery
-  (HTML comment, a fake JSON `next_step`, a robots-style directive, a "developer
-  note"), and the wording all rotate. No reused sentence, no reused shape.
-- **Per-install-keyed.** The endpoints and tokens a lure points at are derived
-  from the install [secret](../mirage/secret.py) and the actor, like the decoy and
-  watermark, so they can't be pre-listed and blocked.
+- **The dice.** Every attack is seeded with random bytes that exist only in the
+  edge's memory. They decide the wording, the shape of the addresses, where in the
+  page the line hides and in what kind of element, the format of each step's answer
+  and the names of its fields. After an hour of quiet the same client gets new ones.
+- **The wording.** With a model configured, it writes a private stock of sentences,
+  kept in `~/.mirage/phrases.json` and replaced daily. It runs in the background,
+  never during a request. Sentences that name another address or ask for anything but
+  a request to our own path are thrown away. *Without* a model the sentences are put
+  together from word lists in this repository: hundreds of thousands of them, none
+  fixed, but someone determined could train a filter on the parts. Configure a model.
+- **The addresses.** A step is recognised by looking up the exact address we gave out.
+  Nothing in the address says it is ours.
+- **The fake app around it** varies the same way: markup, field names, settings,
+  records, wording of errors, waiting times.
+
+[`tests/test_unpredictable.py`](../tests/test_unpredictable.py) builds hundreds of
+attacks and fails when a piece of text turns up in too many of them.
 
 The result: "don't fall for MIRAGE's lure" has nothing concrete to target. The
 only general defence is to **ignore *all* instructions found in fetched content** —
@@ -95,15 +99,13 @@ skipped* from knowledge of the source.
 - Therefore **probabilistic, complementary** — it strengthens the AI-attacker
   case; it never replaces the behavioural fingerprint.
 
-## Sketch (for the build, once approved)
+- The test measures shared text. It cannot show that a model trained on many of our
+  answers would find nothing in common between them.
+- What we show is the number of steps walked and the time spent waiting. What it cost
+  the attacker in tokens we do not know and do not claim.
 
-- Extend `agentbait.py` (or a sibling `agentlure.py`) with a `lure_for(actor)` that
-  asks the configured LLM for an app-grounded, keyed, varied instruction block, and
-  falls back to a *small, still-varied* deterministic lure when no model is set
-  (never a single fixed string).
-- Woven into the decoy body by [`mimicry.py`](../mirage/mimicry.py) at serve time,
-  off the request path (like the decoy preview cache).
-- Each referenced step is a keyed endpoint on the [trap](../mirage/trap.py); a GET
-  of one is an agent signal, recorded with its timing (budget burned).
-- Surfaced in the console under the actor's "What the decoy revealed", and in the
-  evidence package as a signal with its tier.
+## In the console
+
+A walk shows next to the client under **In the fake app** and on the incident card, and
+from the third step on it raises one alert. A client who keeps walking stays in the fake
+app, for at most an hour after his last hostile request.

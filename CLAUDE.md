@@ -8,6 +8,33 @@ This is a **public repo, not a product**. Full concept in `CONCEPT.md`.
 `.md` notes, commit messages, variable/function names. (Conversation with the
 user may be Czech, but nothing Czech goes into the repo.)
 
+## The rule that must not be broken: never the same, never predictable
+This repository is public. **Assume the attacker (ARTEX or any other agent) has read
+every line of it and has been adapted to it.** Whatever he meets must therefore differ
+in every attack and be unpredictable from the source. This is the point of the whole
+project, not a detail of style. Do not "simplify" it away.
+
+- **No fixed string, address, field name, format, markup or delay** in anything an
+  attacker can see: the lure, its steps, the fake app, its errors, its records.
+  Everything goes through `mirage/variety.py` — one `Dice` per attack, seeded with
+  random bytes that exist only in memory. Never seed it from something in the
+  repository, and do not replace it with constants to make a test easier.
+- **Wording is not published.** With a model configured, the sentences are written on
+  the operator's server (`mirage/phrases.py`, `~/.mirage/phrases.json`, replaced daily).
+  Never commit a generated stock, never print one into docs, logs or issues. The word
+  lists in the code are only the fallback.
+- **Recognise by lookup, not by shape.** What we handed out is stored; a pattern that
+  finds our own marks would find them for the attacker too.
+- **`tests/test_unpredictable.py` guards this.** If it fails, the change is wrong, not
+  the test. Do not raise its limits or delete cases. New attacker-visible output gets
+  a case there.
+- **Known breaches still to fix:** `agentbait.py` (one fixed sentence and
+  `/.well-known/agent-check/`), the `<!-- internal api: … -->` comment and `_ref` field
+  the edge weaves in, and the `{"status":"ok"}` answer with its fixed delay when a mark
+  comes back. Do not copy these patterns.
+- **Say it honestly:** an agent that refuses every instruction in any content walks
+  past. That cannot be prevented; being recognised can.
+
 ## Current phase
 De-risk done (`experiments/layer0/`, Gates 0-9): the behavioral fingerprint is
 stable and separable, the unlabeled pipeline works, and it survives a real

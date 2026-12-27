@@ -22,6 +22,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import random
 import re
 import socket
 import threading
@@ -34,6 +35,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
+from .agentlure import AgentLure
 from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
@@ -167,6 +169,8 @@ class Edge:
     directive_feed: DirectiveFeed | None = field(default=None, repr=False)
     # What a decoyed client is answered by. None: this edge decoys nobody.
     fake_app: FakeApp | None = field(default=None, repr=False)
+    # The endless chase its pages open (mirage.agentlure). Served to decoyed clients only.
+    agentlure: AgentLure | None = field(default=None, repr=False)
     # Told when a mark comes back from another session than the one it was given to.
     on_link: Callable[[Link, dict], None] | None = field(default=None, repr=False)
     _signature: tuple[tuple[str, str], ...] = field(init=False, default=(), repr=False)
@@ -207,6 +211,9 @@ class Edge:
         if self._refused(client, request["path"]):
             return self._turn_away(request, method)
         hold = self.directive_feed.slow_seconds(client) if self.directive_feed is not None else 0.0
+        if hold and self.directive_feed.decoyed(client):
+            # The same wait every time would be a sign of its own.
+            hold *= random.uniform(0.3, 1.0)
         if not hold:
             return self._respond(request, method, headers, body)
         # Hold the request BEFORE it reaches the app, so the slowed client's pace
@@ -221,7 +228,7 @@ class Edge:
             # reach the app just because it arrived a moment before the closure did.
             if self._refused(client, request["path"]):
                 return self._turn_away(request, method)
-            return self._respond({**request, "enforced": MARK_SLOW}, method, headers, body)
+            return self._respond({**request, "enforced": MARK_SLOW, "held": hold}, method, headers, body)
         finally:
             self._leave_tarpit(client)
 
@@ -300,14 +307,19 @@ class Edge:
 
     def _respond(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
+        client = client_address(request)
+        decoyed = self.directive_feed is not None and self.directive_feed.decoyed(client)
+        if decoyed:
+            step = self._lead_on(request, session, method)
+            if step is not None:
+                return step
         caught = self._inspect(request, session)
         if caught is not None:
             self._remember(session, request, caught.status)
             self._log(request, method, caught.status)
             self._capture(caught)
             return caught
-        client = client_address(request)
-        if self.directive_feed is not None and self.directive_feed.decoyed(client):
+        if decoyed:
             return self._pretend(request, session, client, method, headers)
         started = self.timer()
         response = self._forward(method, request, headers, body)
@@ -323,6 +335,20 @@ class Edge:
         self._log(request, method, response.status, answer)
         self._capture(response)
         return response
+
+    def _lead_on(self, request: dict, session: str, method: str) -> Proxied | None:
+        """The next step of the chase, if a decoyed client walked one of its own. A
+        step given to another session is left to _inspect, which reports the link.
+
+        Nothing extra is waited here: a decoyed client is slowed as well, and that
+        hold is already bounded per client and in total."""
+        step = self.agentlure.advance(request, session) if self.agentlure is not None else None
+        if step is None or step.cross_identity:
+            return None
+        self._log({**request, "enforced": MARK_DECOY,
+                   "lure": {"step": step.depth + 1, "held": request.get("held", 0.0)}}, method, 200)
+        return Proxied(200, [*self._signature, ("Content-Type", step.content_type),
+                             ("Cache-Control", "no-store")], step.body.encode("utf-8"), origin=ResponseOrigin.DECOY)
 
     def _pretend(self, request: dict, session: str, client: str, method: str,
                  headers: dict[str, str]) -> Proxied:
@@ -384,6 +410,15 @@ class Edge:
             signal = self.agentbait.inspect(request, session)
             if signal is not None:
                 self.agent_signals.append(signal)
+                return self._bland()
+        if self.agentlure is not None:
+            origin = self.agentlure.origin(request)
+            if origin is not None and origin[0] != session:
+                # An address only a decoyed client was given, asked for by someone else.
+                link = Link("", "agent_lure", origin[0], session)
+                self.links.append(link)
+                if self.on_link is not None:
+                    self.on_link(link, request)
                 return self._bland()
         if self.watermarker is not None:
             link = self.watermarker.inspect(request, session)

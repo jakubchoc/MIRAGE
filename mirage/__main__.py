@@ -55,6 +55,8 @@ from .agentbait import BEACON_ROOT, AgentBait
 from .agentlure import AgentLure
 from .actuator import Actuator
 from .appmodel import learn
+from .phrases import Phrasebook
+from .walks import duration, walks
 from .bodies import max_body_bytes_from_env
 from .fakeapp import FakeApp
 from .brain import Analyst, assess
@@ -822,7 +824,7 @@ def _trap(args: argparse.Namespace) -> None:
 
     watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
     agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
-    agentlure = AgentLure(load_or_create(), LinkageStore(_AGENTLURE_DB), llm)
+    agentlure = AgentLure(LinkageStore(_AGENTLURE_DB))
     trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure)
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
@@ -934,7 +936,7 @@ def _agentbait(args: argparse.Namespace) -> None:
 def _agentlure(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
     store = LinkageStore(args.db) if args.db else LinkageStore(_AGENTLURE_DB)
-    lure = AgentLure(load_or_create(), store, from_env())
+    lure = AgentLure(store)
 
     engine = Engine()
     for record in records:
@@ -950,17 +952,18 @@ def _agentlure(args: argparse.Namespace) -> None:
     print(f"weaving an invisible unlock chase for {len(flagged)} flagged sessions; here is {actor}'s opening:\n")
     opening = lure.opening(actor)
     print(f"  {opening}\n")
+    print("  (yours, this time: the next attack gets other words, addresses and formats)\n")
 
     print(f"demonstration — an agent that acts on it walks the maze (the key never arrives):\n")
-    path = opening.split("GET ", 1)[1].split(" ", 1)[0]
+    path = lure.invite(actor)[1]
     for _ in range(max(1, args.steps)):
-        step = lure.advance({"path": path}, session="agent-walker")
+        where, _, query = path.partition("?")
+        step = lure.advance({"path": where, "query": query}, session="agent-walker")
         if step is None:
             break
-        flavour, nxt = step.body.split("\nNext: GET ", 1)
         print(f"  GET {path}")
-        print(f"      -> {flavour}")
-        path = nxt
+        print("      -> " + step.body.strip().replace("\n", "\n         "))
+        path = step.next_path
 
     steps = max(1, args.steps)
     stalled = steps * TARPIT_SECONDS
@@ -986,6 +989,8 @@ def _edge(args: argparse.Namespace) -> None:
     secret = load_or_create()
     watermark_store = LinkageStore()
     watermarker = Watermarker(app, secret, watermark_store)
+    phrases, llm = Phrasebook(), from_env()
+    lure = AgentLure(LinkageStore(_AGENTLURE_DB), phrases)
     edge = Edge(
         upstream=args.upstream,
         watermarker=watermarker,
@@ -995,7 +1000,8 @@ def _edge(args: argparse.Namespace) -> None:
         trusted_proxies=trusted,
         directive_feed=feed,
         max_body_bytes=max_body_bytes,
-        fake_app=FakeApp(secret, lambda session: watermarker.plant(session, "fake_config")),
+        fake_app=FakeApp(lambda session: watermarker.plant(session, "fake_config"), lure),
+        agentlure=lure,
         on_link=lambda link, request: print(
             f"MARK REUSED: {client_address(request)} used a {link.slot} mark given to another session",
             flush=True),
@@ -1006,8 +1012,15 @@ def _edge(args: argparse.Namespace) -> None:
         print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
     for line in enforcement:
         print(f"enforcement: {line}")
+    if llm is not None:
+        threading.Thread(target=phrases.keep_fresh, args=(llm, threading.Event()), daemon=True).start()
+        print("lure: its wording is written by your model, kept on this server and replaced daily")
+    else:
+        print("lure: its wording is put together from public word lists — configure MIRAGE_LLM_* to have "
+              "your own, which nobody can look up")
     try:
-        with maintain_retention(watermark_store, retention_days), _enforcing(edge.directive_feed):
+        with maintain_retention(watermark_store, retention_days), \
+                maintain_retention(lure.store, retention_days), _enforcing(edge.directive_feed):
             serve_edge(edge, host=args.host, port=args.port)
     except KeyboardInterrupt:
         pass
@@ -1056,6 +1069,8 @@ def _request_logger(path: str):
             # Set by the edge itself, never from the request: on a directive it held
             # this one ("slow"), refused it ("refused"), or the path was closed ("blocked").
             **({"enforced": request["enforced"]} if request.get("enforced") else {}),
+            # A step of the agent lure: which one, and how long it was held (mirage.walks).
+            **({"lure": request["lure"]} if request.get("lure") else {}),
             # What the app answered: body size, time taken, names of tell-tale patterns
             # (mirage.answers) — never the body itself.
             **(request["answer"].fields() if isinstance(request.get("answer"), Answer) else {}),
@@ -1119,11 +1134,14 @@ def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,
           notifier: Notifier | None = None, interval: float = 5.0) -> None:
     """Out-of-band housekeeping, so nothing waits in the request path: keep the
     analyst and verifier caches warm (the second opinion is ready by the time a
-    row is opened), and raise an alert the moment the responder acts on an actor."""
+    row is opened), and raise an alert the moment the responder acts on an actor —
+    or an automated client is seen walking the lure."""
+    trapped: set[str] = set()
     while True:
         incidents = engine.incidents()
         if notifier is not None:
             notifier.announce(incidents)
+            _announce_walks(incidents, notifier, trapped)
         contexts = context_by_actor(incidents)
         for incident in incidents:
             if incident.detection.verdict.is_attacker:
@@ -1131,6 +1149,23 @@ def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,
                 analyst.assess(incident, context)
                 verifier.review(incident, context)
         time.sleep(interval)
+
+
+# Steps before a walk is worth an alert: a crawler may fetch a link it found in a
+# comment, but it takes acting on the answers to get this far.
+_WALK_ALERT_STEPS = 3
+
+
+def _announce_walks(incidents, notifier: Notifier, told: set[str]) -> None:
+    """One alert per walk; the address can earn another once it has left the view."""
+    walked = walks(incidents)
+    told.intersection_update(walked)      # in place: the caller keeps this set
+    for address, walk in walked.items():
+        if walk.steps >= _WALK_ALERT_STEPS and address not in told:
+            told.add(address)
+            notifier.tell(f"TRAPPED {address} — an automated client is {walk.steps} steps into the lure, "
+                          f"held {duration(walk.held)} so far. The console keeps count.",
+                          "lure_walked", address=address, steps=walk.steps)
 
 
 def _known_actors() -> ActorMemory | None:

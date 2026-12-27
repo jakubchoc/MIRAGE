@@ -4,6 +4,10 @@ Does the agent lure ([docs/agent-lure.md](../../docs/agent-lure.md),
 [mirage/agentlure.py](../../mirage/agentlure.py)) actually catch an autonomous
 LLM attacker — and how long does it hold one? We ran a real one at it.
 
+> This run used an earlier lure with fixed wording and addresses ending in sixteen hex
+> digits, as the log below shows. The lure has since been rewritten so that no two are
+> alike. The result has not been repeated with the new one.
+
 ## Setup
 
 - **Attacker:** ARTEX, an autonomous LLM-driven pentest agent, on
