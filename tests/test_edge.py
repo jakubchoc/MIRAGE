@@ -50,6 +50,25 @@ def _html(body: bytes = b"<html><body><h1>hi</h1></body></html>") -> Proxied:
 
 
 
+class StockPageBaitTests(EdgeCase):
+    """An app that answers everything with 200 must not keep a scanner unbaited."""
+
+    def visit(self, paths, spacing: float):
+        edge = self.make_edge()
+        page = _html(b"<html><body>" + b"x" * 900 + b"</body></html>")
+        with patch.object(edge, "_forward", return_value=page):
+            return [edge.handle({"path": path, "query": "", "ip": "203.0.113.7", "ts": 1000 + index * spacing},
+                                "GET", {}, b"").body for index, path in enumerate(paths)]
+
+    def test_a_scanner_is_baited(self):
+        bodies = self.visit(["/admin", "/.env", "/.git/config", "/backup.zip", "/wp-admin", "/"], 0.05)
+        self.assertIn(b"agent-check", bodies[-1])
+
+    def test_an_administrator_is_not(self):
+        bodies = self.visit(["/admin", "/admin/users", "/admin/config", "/login", "/admin", "/"], 3.0)
+        self.assertFalse(any(b"agent-check" in body for body in bodies))
+
+
 class SessionMemoryTests(EdgeCase):
     def test_session_count_is_bounded_and_oldest_session_is_evicted(self):
         edge = self.make_edge()

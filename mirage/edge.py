@@ -285,7 +285,7 @@ class Edge:
                   else observe(response.headers, response.body, self.timer() - started,
                                said(f'{request.get("path", "")}?{request.get("query", "")}',
                                     headers.values(), body)))
-        self._remember(session, request, response.status)
+        self._remember(session, request, response.status, answer)
         if method.upper() != "HEAD":
             response = self._maybe_inject(response, session)
         self._log(request, method, response.status, answer)
@@ -315,12 +315,12 @@ class Edge:
             pass
         return None
 
-    def _remember(self, session: str, request: dict, status: int) -> None:
+    def _remember(self, session: str, request: dict, status: int, answer: Answer | None = None) -> None:
         full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
         with self._seen_lock:
             history = self._seen.setdefault(session, [])
             self._seen.move_to_end(session)
-            history.append(Request(full_path, status, request.get("ts", 0.0)))
+            history.append(Request(full_path, status, request.get("ts", 0.0), answer=answer))
             if len(history) > _SESSION_HISTORY:
                 del history[:-_SESSION_HISTORY]
             while len(self._seen) > _MAX_SESSIONS:
