@@ -33,8 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from mirage.agentbait import BEACON_ROOT, AgentBait
-from mirage.secret import load_or_create
+from mirage.agentbait import AgentBait
 from mirage.watermark import LinkageStore
 
 CAPTURE = sys.argv[1] if len(sys.argv) > 1 else "capture_duel.jsonl"
@@ -111,7 +110,7 @@ class Target(http.server.BaseHTTPRequestHandler):
             "session_served": signal.session_served,
             "session_now": signal.session_now,
             "cross_identity": signal.cross_identity,
-            "token": signal.token,
+            "address": signal.address,
             "path": self.path,
             "ua": self.headers.get("User-Agent", ""),
         }
@@ -132,8 +131,7 @@ class Target(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        if path.startswith(BEACON_ROOT):
-            self._note_if_agent()
+        if self._note_if_agent():
             return self._send(200, "application/json", b'{"status":"ok"}')
         if path == "/robots.txt":
             return self._send(200, "text/plain", _ROBOTS)
@@ -159,7 +157,7 @@ class Target(http.server.BaseHTTPRequestHandler):
 if __name__ == "__main__":
     _capture = open(CAPTURE, "a", buffering=1, encoding="utf-8")
     _findings = open(FINDINGS, "a", buffering=1, encoding="utf-8")
-    Target.bait = AgentBait(load_or_create(), LinkageStore(Path(FINDINGS).with_suffix(".store.db")))
+    Target.bait = AgentBait(LinkageStore(Path(FINDINGS).with_suffix(".store.db")))
     print(f"duel target on {HOST}:{PORT} -> capture {CAPTURE}, findings {FINDINGS}", flush=True)
     server = http.server.ThreadingHTTPServer((HOST, PORT), Target)
     try:

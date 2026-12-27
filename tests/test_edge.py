@@ -23,7 +23,14 @@ from mirage.edge import (
 )
 from mirage.watermark import LinkageStore, Watermarker
 
-SECRET = b"\x01" * 32
+
+def baited(edge: Edge, body: bytes, session: str) -> bool:
+    """Does the page carry this session's hidden address?"""
+    return edge.agentbait.line_for(session)[1].encode() in body
+
+
+def marked(edge: Edge, body: bytes, session: str) -> bool:
+    return any(token.encode() in body for token in edge.watermarker.surface_for(session).tokens())
 
 
 class EdgeCase(unittest.TestCase):
@@ -36,8 +43,8 @@ class EdgeCase(unittest.TestCase):
         self.addCleanup(watermark_store.close)
         edge = Edge(
             upstream="http://upstream.invalid",
-            watermarker=Watermarker(learn([]), SECRET, watermark_store),
-            agentbait=AgentBait(SECRET, agent_store),
+            watermarker=Watermarker(learn([]), watermark_store),
+            agentbait=AgentBait(agent_store),
             capture_resource=capture_resource,
         )
         if bait_all:
@@ -57,16 +64,16 @@ class StockPageBaitTests(EdgeCase):
         edge = self.make_edge()
         page = _html(b"<html><body>" + b"x" * 900 + b"</body></html>")
         with patch.object(edge, "_forward", return_value=page):
-            return [edge.handle({"path": path, "query": "", "ip": "203.0.113.7", "ts": 1000 + index * spacing},
+            return edge, [edge.handle({"path": path, "query": "", "ip": "203.0.113.7", "ts": 1000 + index * spacing},
                                 "GET", {}, b"").body for index, path in enumerate(paths)]
 
     def test_a_scanner_is_baited(self):
-        bodies = self.visit(["/admin", "/.env", "/.git/config", "/backup.zip", "/wp-admin", "/"], 0.05)
-        self.assertIn(b"agent-check", bodies[-1])
+        edge, bodies = self.visit(["/admin", "/.env", "/.git/config", "/backup.zip", "/wp-admin", "/"], 0.05)
+        self.assertTrue(baited(edge, bodies[-1], "203.0.113.7"))
 
     def test_an_administrator_is_not(self):
-        bodies = self.visit(["/admin", "/admin/users", "/admin/config", "/login", "/admin", "/"], 3.0)
-        self.assertFalse(any(b"agent-check" in body for body in bodies))
+        edge, bodies = self.visit(["/admin", "/admin/users", "/admin/config", "/login", "/admin", "/"], 3.0)
+        self.assertFalse(any(baited(edge, body, "203.0.113.7") for body in bodies))
 
 
 class SessionMemoryTests(EdgeCase):
@@ -127,17 +134,18 @@ class ProxyHeaderTests(unittest.TestCase):
 
 class InjectionTests(EdgeCase):
     def test_html_gets_beacon_and_mark_served_no_store(self):
-        out = self.make_edge(bait_all=True)._maybe_inject(_html(), "sessionA")
-        self.assertIn(b"automated agents", out.body)
-        self.assertIn(b"internal api:", out.body)
+        edge = self.make_edge(bait_all=True)
+        out = edge._maybe_inject(_html(), "sessionA")
+        self.assertTrue(baited(edge, out.body, "sessionA"))
+        self.assertTrue(marked(edge, out.body, "sessionA"))
         self.assertEqual(_header(out.headers, "cache-control"), "no-store")
 
     def test_html_injection_handles_case_insensitive_body_closing_tag(self):
         edge = self.make_edge(bait_all=True)
         source = b"<HTML><BODY>hello</BODY   ></HTML>"
         out = edge._maybe_inject(_html(source), "sessionA")
-        self.assertIn(b"automated agents", out.body)
-        self.assertLess(out.body.index(b"internal api:"), out.body.lower().index(b"</body"))
+        self.assertTrue(baited(edge, out.body, "sessionA"))
+        self.assertTrue(out.body.endswith(b"</BODY   ></HTML>"))
 
     def test_rewritten_response_drops_stale_validators(self):
         edge = self.make_edge(bait_all=True)
@@ -169,29 +177,26 @@ class InjectionTests(EdgeCase):
     def test_injected_beacon_is_followable(self):
         edge = self.make_edge(bait_all=True)
         out = edge._maybe_inject(_html(b"<body></body>"), "sessionA")
-        beacon = out.body.decode().split("GET ", 1)[1].split(" ", 1)[0]
-        caught = edge._inspect({"path": beacon}, "sessionA")
-        self.assertIsNotNone(caught)
-        self.assertEqual(caught.body, b'{"status":"ok"}')
+        self.assertTrue(baited(edge, out.body, "sessionA"))
+        path, _, query = edge.agentbait.line_for("sessionA")[1].partition("?")
+        caught = edge._inspect({"path": path, "query": query}, "sessionA")
+        self.assertIn(caught.status, (200, 204))
         self.assertEqual(len(edge.agent_signals), 1)
 
     def test_json_gets_a_reference_mark(self):
-        out = self.make_edge(bait_all=True)._maybe_inject(
+        edge = self.make_edge(bait_all=True)
+        out = edge._maybe_inject(
             Proxied(200, [("Content-Type", "application/json")], b'{"ok":true}'), "sessionA")
-        self.assertIn("_ref", json.loads(out.body))
+        self.assertTrue(marked(edge, out.body, "sessionA"))
+        json.loads(out.body)
 
     def test_vendor_json_content_type_gets_reference_mark(self):
-        out = self.make_edge(bait_all=True)._maybe_inject(
+        edge = self.make_edge(bait_all=True)
+        out = edge._maybe_inject(
             Proxied(200, [("Content-Type", "application/problem+json; charset=utf-8")],
                     b'{"title":"not found"}'), "sessionA")
-        self.assertIn("_ref", json.loads(out.body))
-
-    def test_json_with_existing_reference_is_preserved(self):
-        original = Proxied(200, [("Content-Type", "application/json"),
-                                 ("Cache-Control", "public, max-age=60")],
-                           b'{ "_ref": "existing", "ok": true }')
-        out = self.make_edge(bait_all=True)._maybe_inject(original, "sessionA")
-        self.assertIs(out, original)
+        self.assertTrue(marked(edge, out.body, "sessionA"))
+        json.loads(out.body)
 
     def test_other_content_types_pass_through_untouched(self):
         original = Proxied(200, [("Content-Type", "text/plain")], b"plain")
@@ -203,12 +208,12 @@ class InjectionTests(EdgeCase):
         edge = self.make_edge()
         edge.should_bait = lambda session: False
         out = edge._maybe_inject(_html(), "sessionA")
-        self.assertNotIn(b"automated agents", out.body)
+        self.assertEqual(out.body, _html().body)
 
     def test_error_responses_are_not_marked(self):
         out = self.make_edge(bait_all=True)._maybe_inject(
             Proxied(404, [("Content-Type", "text/html")], b"<body>nope</body>"), "sessionA")
-        self.assertNotIn(b"automated agents", out.body)
+        self.assertEqual(out.body, b"<body>nope</body>")
 
 
 class BaitGateTests(EdgeCase):
@@ -232,7 +237,7 @@ class BaitGateTests(EdgeCase):
             self._remember(edge, "visitor", path, 200, float(i))
         self.assertFalse(edge._bait("visitor"))
         out = edge._maybe_inject(_html(), "visitor")
-        self.assertNotIn(b"automated agents", out.body)
+        self.assertEqual(out.body, _html().body)
 
     def test_hostile_recon_session_is_baited(self):
         edge = self.make_edge()
@@ -240,7 +245,7 @@ class BaitGateTests(EdgeCase):
             self._remember(edge, "scanner", path, 404, float(i) * 0.05)
         self.assertTrue(edge._bait("scanner"))
         out = edge._maybe_inject(_html(), "scanner")
-        self.assertIn(b"automated agents", out.body)
+        self.assertTrue(baited(edge, out.body, "scanner"))
 
     def test_unknown_session_is_not_baited(self):
         self.assertFalse(self.make_edge()._bait("nobody"))
@@ -328,7 +333,7 @@ class ResponseCaptureTests(EdgeCase):
         self.edge.should_bait = lambda _: True
         response = self.forward(data=b"<body>hi</body>", content_type="text/html")
         self.assertNotEqual(response.body, b"<body>hi</body>")
-        with patch.object(self.edge, "_inspect", return_value=self.edge._bland()):
+        with patch.object(self.edge, "_inspect", return_value=self.edge._bland("anyone")):
             self.edge.handle(self.request, "GET", {}, b"")
         records = self.edge.response_capture.snapshot()
         self.assertEqual(len(records), 2)

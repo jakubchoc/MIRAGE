@@ -167,8 +167,8 @@ class EdgeCase(unittest.TestCase):
         stores = [LinkageStore(Path(self.tmp) / name) for name in ("wm.db", "ab.db")]
         for store in stores:
             self.addCleanup(store.close)
-        self.edge = Edge(upstream="http://upstream.invalid", watermarker=Watermarker(learn([]), b"\x05" * 32, stores[0]),
-                         agentbait=AgentBait(b"\x05" * 32, stores[1]), on_request=self.logged.append,
+        self.edge = Edge(upstream="http://upstream.invalid", watermarker=Watermarker(learn([]), stores[0]),
+                         agentbait=AgentBait(stores[1]), on_request=self.logged.append,
                          directive_feed=DirectiveFeed(self.store, slows=False),
                          timer=lambda: next(self.ticks) / 100.0)
         self.app = Proxied(200, list(HTML), b"<html><body>ok</body></html>")

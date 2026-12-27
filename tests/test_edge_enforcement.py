@@ -18,7 +18,6 @@ from mirage.edge import (
 )
 from mirage.watermark import LinkageStore, Watermarker
 
-SECRET = b"\x02" * 32
 ATTACKER, VISITOR, PROXY = "203.0.113.9", "198.51.100.7", "10.0.0.2"
 
 
@@ -44,8 +43,8 @@ class EnforcementCase(unittest.TestCase):
         self.addCleanup(watermark_store.close)
         edge = Edge(
             upstream="http://upstream.invalid",
-            watermarker=Watermarker(learn([]), SECRET, watermark_store),
-            agentbait=AgentBait(SECRET, agent_store),
+            watermarker=Watermarker(learn([]), watermark_store),
+            agentbait=AgentBait(agent_store),
             on_request=self.logged.append,
             trusted_proxies=trusted_proxies(trusted) if trusted is not None else None,
             directive_feed=DirectiveFeed(self.store) if feed else None,

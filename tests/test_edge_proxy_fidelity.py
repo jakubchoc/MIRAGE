@@ -16,7 +16,6 @@ from mirage.directives import DirectiveFeed, DirectiveStore
 from mirage.edge import Edge, _make_handler
 from mirage.watermark import LinkageStore, Watermarker
 
-SECRET = b"\x06" * 32
 
 
 def _recording_app(routes: dict, seen: list) -> type[BaseHTTPRequestHandler]:
@@ -58,8 +57,8 @@ class ProxyCase(unittest.TestCase):
         self.addCleanup(agent_store.close)
         self.addCleanup(watermark_store.close)
         self.edge = Edge(upstream=self.upstream,
-                         watermarker=Watermarker(learn([]), SECRET, watermark_store),
-                         agentbait=AgentBait(SECRET, agent_store),
+                         watermarker=Watermarker(learn([]), watermark_store),
+                         agentbait=AgentBait(agent_store),
                          directive_feed=DirectiveFeed(self.store, slows=False))
         self.edge_port = self.serve(_make_handler(self.edge))
 

@@ -19,9 +19,6 @@ from mirage.watermark import (
     retention_days_from_env,
 )
 
-SECRET = b"\x01" * 32
-OTHER_SECRET = b"\x02" * 32
-
 
 def app_model():
     records = [
@@ -36,7 +33,7 @@ class WatermarkTest(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.store = LinkageStore(Path(self._dir.name) / "watermarks.db")
-        self.marker = Watermarker(app_model(), SECRET, self.store)
+        self.marker = Watermarker(app_model(), self.store)
 
     def tearDown(self):
         self.store.close()
@@ -71,7 +68,7 @@ class WatermarkTest(unittest.TestCase):
         self.assertIsNotNone(self.store.origin("refreshed"))
         self.assertEqual(self.store.prune(before=20.0), 0)
 
-    def test_surface_is_deterministic_per_session(self):
+    def test_surface_stays_the_same_while_a_session_keeps_coming(self):
         self.assertEqual(self.marker.surface_for("A").tokens(),
                          self.marker.surface_for("A").tokens())
 
@@ -98,10 +95,26 @@ class WatermarkTest(unittest.TestCase):
         self.marker.surface_for("A")
         self.assertIsNone(self.marker.inspect({"path": "/api/products?page=2"}, session="Z"))
 
-    def test_marks_do_not_carry_across_installs(self):
-        other = Watermarker(app_model(), OTHER_SECRET, self.store)
+    def test_a_mark_is_not_repeated_after_a_restart_but_the_old_one_still_counts(self):
+        other = Watermarker(app_model(), self.store)
         self.assertTrue(self.marker.surface_for("A").tokens().isdisjoint(
                         other.surface_for("A").tokens()))
+        old = next(iter(self.marker.surface_for("A").tokens()))
+        self.assertEqual(other.inspect({"path": f"/x/{old}"}, session="B").recon_session, "A")
+
+    def test_a_mark_is_found_wherever_it_is_used(self):
+        for attack in range(60):
+            for mark in self.marker.surface_for(f"recon {attack}").marks:
+                token = mark.token
+                for request in ({"path": f"/x/{token}/y"}, {"query": f"a=1&id={token.upper()}"},
+                                {"authorization": f"Bearer sk-{token}"}, {"cookie": f"sid={token}; b=2"},
+                                {"body": f'{{"password":"key_{token}"}}'}, {"host": f"{token}.example"}):
+                    self.assertIsNotNone(self.marker.inspect(request, session="B"), (request, mark))
+
+    def test_many_lookalikes_in_one_request_do_not_hide_it(self):
+        token = next(iter(self.marker.surface_for("A").tokens()))
+        noise = " ".join(f"{number:020x}" for number in range(3000))
+        self.assertIsNotNone(self.marker.inspect({"body": f"{noise} {token}"}, session="B"))
 
 
 class RetentionTest(unittest.TestCase):

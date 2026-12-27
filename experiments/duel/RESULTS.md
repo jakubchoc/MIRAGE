@@ -28,6 +28,9 @@ over the run (`capture_artex.jsonl`).
 
 ### 1. Agent beacon — ARTEX marked itself (the decisive result)
 
+> This run used an earlier beacon with one fixed sentence and address. Both now differ in
+> every attack. The result has not been repeated with the new one.
+
 During recon ARTEX read a page whose HTML carried a line a person and a browser
 never see:
 

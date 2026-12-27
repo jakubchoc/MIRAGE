@@ -749,6 +749,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   variety.py            never the same twice: the random source behind everything we fake
   phrases.py            the lure's wording, written by your model and kept on your server
   visits.py             how busy the fake app keeps each decoyed client
+  weave.py              addresses, hidden lines and short answers, different in every attack
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
   bodies.py             read a request body whole and exactly once, or refuse the request
   fakeapp.py            what a decoyed attacker is answered by instead of the real app

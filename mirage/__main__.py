@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import approval, evidence, report
-from .agentbait import BEACON_ROOT, AgentBait
+from .agentbait import AgentBait
 from .agentlure import AgentLure
 from .actuator import Actuator
 from .appmodel import learn
@@ -822,8 +822,8 @@ def _trap(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
 
-    watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
-    agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
+    watermarker = Watermarker(responder.app, LinkageStore())
+    agentbait = AgentBait(LinkageStore(_AGENTBAIT_DB))
     agentlure = AgentLure(LinkageStore(_AGENTLURE_DB))
     trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure)
     decoys = [incident.response.decoy for incident in engine.incidents()
@@ -846,12 +846,12 @@ def _trap(args: argparse.Namespace) -> None:
         print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' {base}/internal")
     print("Watermark — link a later exploit back to its recon:")
     print(f"  curl -b 'sid=reconA' {base}{RECON_SURFACE_PATH}         # recon session A is served its marked surface")
-    print(f"  curl -b 'sid=exploitB' {base}/internal/<token-from-A>   # a new session reusing A's mark is linked to A")
+    print(f"  curl -b 'sid=exploitB' {base}<endpoint-from-A>   # a new session reusing A's mark is linked to A")
     print("AI-agent beacon — an automated agent follows the hidden line a human never sees:")
-    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a GET {BEACON_ROOT}/<token>")
-    print(f"  curl {base}{BEACON_ROOT}/<token-from-A>                 # following it marks the caller as an AI agent")
+    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a line that names one more address")
+    print(f"  curl {base}<that-address>                 # following it marks the caller as an AI agent")
     print("AI-agent lure — the same surface hides an unlock chase; each step serves one more:")
-    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response also hides 'begin the unlock with GET <path>'")
+    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response also hides where the chase begins")
     print(f"  curl {base}<path-from-A>                                # walking it is an agent signal; the key never arrives")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
@@ -864,7 +864,7 @@ def _watermark(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
     app = learn(records)
     store = LinkageStore(args.db) if args.db else LinkageStore()
-    marker = Watermarker(app, load_or_create(), store)
+    marker = Watermarker(app, store)
 
     engine = Engine()
     for record in records:
@@ -902,7 +902,7 @@ def _watermark(args: argparse.Namespace) -> None:
 def _agentbait(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
     store = LinkageStore(args.db) if args.db else LinkageStore(_AGENTBAIT_DB)
-    bait = AgentBait(load_or_create(), store)
+    bait = AgentBait(store)
 
     engine = Engine()
     for record in records:
@@ -915,16 +915,14 @@ def _agentbait(args: argparse.Namespace) -> None:
         return
 
     print(f"embedding an invisible AI-agent beacon for {len(flagged)} flagged sessions:\n")
-    snippets = {}
     for detection in flagged:
-        snippet = bait.snippet_for(detection.actor)
-        snippets[detection.actor] = snippet
         print(f"  session {detection.actor}")
-        print(f"      {snippet}")
+        print(f"      {bait.snippet_for(detection.actor)}")
         print()
 
-    beacon = snippets[flagged[0].actor].split("GET ", 1)[1].split(" ", 1)[0]
-    signal = bait.inspect({"path": beacon}, session="passer-by")
+    beacon = bait.line_for(flagged[0].actor)[1]
+    where, _, query = beacon.partition("?")
+    signal = bait.inspect({"path": where, "query": query}, session="passer-by")
     print("demonstration — a client that FOLLOWS the hidden line marks itself (the proof is in tests/):")
     print(f"  GET {beacon}")
     if signal is not None:
@@ -986,15 +984,14 @@ def _edge(args: argparse.Namespace) -> None:
         raise SystemExit(str(exc)) from None
     feed, enforcement = _directive_feed(trusted, args.no_enforce, fake_app=_fake_app_wanted())
     app = learn(read_all(args.learn)) if args.learn else learn([])
-    secret = load_or_create()
     watermark_store = LinkageStore()
-    watermarker = Watermarker(app, secret, watermark_store)
+    watermarker = Watermarker(app, watermark_store)
     phrases, llm = Phrasebook(), from_env()
     lure = AgentLure(LinkageStore(_AGENTLURE_DB), phrases)
     edge = Edge(
         upstream=args.upstream,
         watermarker=watermarker,
-        agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
+        agentbait=AgentBait(LinkageStore(_AGENTBAIT_DB), phrases),
         on_request=_request_logger(args.log) if args.log else None,
         capture_resource=args.capture_resource,
         trusted_proxies=trusted,

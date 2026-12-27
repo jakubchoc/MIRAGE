@@ -47,7 +47,9 @@ from .fakeapp import FakeApp
 from .fingerprint import Request
 from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
+from .variety import Episodes
 from .watermark import Link, WatermarkSet, Watermarker
+from .weave import bland, into_html, into_json, refusal
 
 DEFAULT_EDGE_HOST = "127.0.0.1"
 DEFAULT_EDGE_PORT = 8080
@@ -74,13 +76,9 @@ _MAX_SESSIONS = 10_000
 # How many of a session's most recent requests the bait decision looks back over.
 _SESSION_HISTORY = 200
 
-# A re-identified attacker is served a bland, normal-looking body; the catch is
-# recorded server-side and never shown to him.
 # Headers by which an app gives away what it runs on. The fake app repeats the real
 # one's, so that they do not vanish the moment a client is decoyed.
 _APP_SIGNATURE = ("server", "x-powered-by")
-
-_NEUTRAL_BODY = b'{"status":"ok"}'
 
 # Headers that must not be copied verbatim between the two connections, plus the
 # ones urllib and we recompute ourselves.
@@ -173,6 +171,8 @@ class Edge:
     agentlure: AgentLure | None = field(default=None, repr=False)
     # Told when a mark comes back from another session than the one it was given to.
     on_link: Callable[[Link, dict], None] | None = field(default=None, repr=False)
+    # How we answer each client when we answer ourselves (mirage.weave).
+    _voices: Episodes = field(init=False, default_factory=Episodes, repr=False, compare=False)
     _signature: tuple[tuple[str, str], ...] = field(init=False, default=(), repr=False)
     sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
     timer: Callable[[], float] = field(default=time.monotonic, repr=False, compare=False)
@@ -220,8 +220,7 @@ class Edge:
         # is what the app sees too. Past the in-flight limit, refuse cheaply.
         if not self._enter_tarpit(client):
             self._log({**request, "enforced": MARK_REFUSED}, method, 429)
-            return Proxied(429, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
-                           b"too many requests")
+            return self._turned_away(client, 429)
         try:
             self.sleep(hold)
             # The path may have been closed while we held this request: it must not
@@ -237,9 +236,7 @@ class Edge:
         hears of it, and the log says that it came."""
         request, _ = self._admit(request, {})
         self._log(request, method, status)
-        reason = b"request body too large" if status == 413 else b"bad request"
-        return Proxied(status, [("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
-                                ("Connection", "close")], reason)
+        return self._turned_away(client_address(request), status, ("Connection", "close"))
 
     def _refused(self, client: str, raw_path: str) -> bool:
         return self._closed(raw_path) or self._closed_for(client, raw_path)
@@ -248,8 +245,7 @@ class Edge:
         """One answer for a path closed to everyone and for a path closed to this
         client alone, so he cannot tell which of the two he has met."""
         self._log({**request, "enforced": MARK_BLOCKED}, method, 503)
-        return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
-                       b"service temporarily unavailable")
+        return self._turned_away(client_address(request), 503)
 
     def _closed_for(self, client: str, raw_path: str) -> bool:
         """Is this path closed to this one client? Everyone else's request for it
@@ -409,7 +405,7 @@ class Edge:
             signal = self.agentbait.inspect(request, session)
             if signal is not None:
                 self.agent_signals.append(signal)
-                return self._bland()
+                return self._bland(session)
         if self.agentlure is not None:
             origin = self.agentlure.origin(request)
             if origin is not None and origin[0] != session:
@@ -418,14 +414,14 @@ class Edge:
                 self.links.append(link)
                 if self.on_link is not None:
                     self.on_link(link, request)
-                return self._bland()
+                return self._bland(session)
         if self.watermarker is not None:
             link = self.watermarker.inspect(request, session)
             if link is not None:
                 self.links.append(link)
                 if self.on_link is not None:
                     self.on_link(link, request)
-                return self._bland()
+                return self._bland(session)
         return None
 
     def _response_headers(self, headers) -> list[tuple[str, str]]:
@@ -488,21 +484,12 @@ class Edge:
         return Proxied(response.status, headers, body, origin=ResponseOrigin.DECOY)
 
     def _inject_html(self, body: bytes, session: str) -> bytes:
-        additions = []
+        lines = []
         if self.agentbait is not None:
-            additions.append(self.agentbait.snippet_for(session))
+            lines.append(self.agentbait.line_for(session)[0])
         if self.watermarker is not None:
-            endpoint = _endpoint_mark(self.watermarker.surface_for(session))
-            if endpoint:
-                additions.append(f"<!-- internal api: {endpoint} -->")
-        if not additions:
-            return body
-        blob = ("\n" + "\n".join(additions) + "\n").encode("utf-8")
-        # HTML tag names are case-insensitive; tolerate whitespace before > too.
-        return re.sub(br"</body\s*>", lambda match: blob + match.group(0),
-                      body, count=1, flags=re.IGNORECASE) if re.search(
-                          br"</body\s*>", body, flags=re.IGNORECASE
-                      ) else body + blob
+            lines.append(_endpoint_mark(self.watermarker.surface_for(session)))
+        return into_html(body, lines, self._voices.of(session))
 
     def _inject_json(self, body: bytes, session: str) -> bytes:
         if self.watermarker is None:
@@ -513,15 +500,21 @@ class Edge:
             return body
         if not isinstance(document, dict):
             return body
-        reference = _reference_mark(self.watermarker.surface_for(session))
-        if not reference or "_ref" in document:
-            return body
-        document["_ref"] = reference
-        return json.dumps(document).encode("utf-8")
+        marked = into_json(document, _reference_mark(self.watermarker.surface_for(session)), self._voices.of(session))
+        return body if marked is document else json.dumps(marked).encode("utf-8")
 
-    def _bland(self) -> Proxied:
-        return Proxied(200, [("Content-Type", "application/json")], _NEUTRAL_BODY, self.tarpit_seconds,
+    def _bland(self, session: str) -> Proxied:
+        """A normal-looking answer that says nothing. The catch is recorded on our side
+        and never shown to him."""
+        status, content_type, body = bland(self._voices.of(session))
+        headers = [("Content-Type", content_type)] if content_type else []
+        return Proxied(status, headers, body.encode("utf-8"), self.tarpit_seconds * random.uniform(0.3, 1.0),
                        origin=ResponseOrigin.DECOY)
+
+    def _turned_away(self, client: str, status: int, *headers: tuple[str, str]) -> Proxied:
+        content_type, body = refusal(self._voices.of(client), status)
+        return Proxied(status, [("Content-Type", content_type), ("Cache-Control", "no-store"), *headers],
+                       body.encode("utf-8"))
 
     def _log(self, request: dict, method: str, status: int, answer: Answer | None = None) -> None:
         """`answer` is what the app sent back (mirage.answers) — absent when the

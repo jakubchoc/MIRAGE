@@ -23,7 +23,9 @@ from .agentlure import AgentLure, LureStep
 from .decoy import Decoy
 from .response import TARPIT_SECONDS
 from .tripwire import Tripwire
+from .variety import Episodes
 from .watermark import Link, WatermarkSet, Watermarker
+from .weave import bland
 
 DEFAULT_TRAP_HOST = "127.0.0.1"
 DEFAULT_TRAP_PORT = 8601
@@ -35,11 +37,6 @@ _NOT_FOUND = "Not Found"
 # index stands in for that, and is served no-store so it is never shared-cached
 # (the central constraint in docs/watermarking.md).
 RECON_SURFACE_PATH = "/api/internal"
-
-# What a re-identified attacker is served: a bland, normal-looking body. We record
-# the link server-side and stall him, but reveal nothing — silence is power
-# (docs/deception.md §Ethos). Taunting would only burn the intel trail.
-_NEUTRAL_BODY = '{"status":"ok"}'
 
 
 @dataclass(frozen=True)
@@ -70,6 +67,7 @@ class Trap:
     lure_steps: list[LureStep] = field(default_factory=list)
     _bodies_by_token: dict[str, str] = field(default_factory=dict)
     _bodies_by_path: dict[str, str] = field(default_factory=dict)
+    _voices: Episodes = field(default_factory=Episodes)
 
     def arm(self, decoy: Decoy, body: str) -> None:
         self.tripwire.arm(decoy)
@@ -100,16 +98,22 @@ class Trap:
             signal = self.agentbait.inspect(request, session)
             if signal is not None:
                 self.agent_signals.append(signal)
-                return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
+                return self._bland(session)
 
         if self.watermarker is not None:
             link = self.watermarker.inspect(request, session)
             if link is not None:
                 self.links.append(link)
-                return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
+                return self._bland(session)
             if request.get("path", "") == RECON_SURFACE_PATH:
                 return Served(200, self._recon_surface(session), 0.0, no_store=True)
         return None
+
+    def _bland(self, session: str) -> Served:
+        """What a re-identified attacker is served: we record the link on our side and
+        stall him, but reveal nothing — silence is power (docs/deception.md §Ethos)."""
+        status, _, body = bland(self._voices.of(session))
+        return Served(status, body, self.tarpit_seconds, no_store=True)
 
     def _recon_surface(self, session: str) -> str:
         body = _surface_body(self.watermarker.surface_for(session))
