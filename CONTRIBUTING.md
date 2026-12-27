@@ -40,6 +40,9 @@ declined, however useful it seems:
   an act of our own server: alert the operator, answer slowly, serve decoy
   content. No code execution, no webcam/screenshot, no "gotcha" taunt. That is
   malware and hack-back, illegal even against an attacker.
+- **Never the same, never predictable.** The code is public, so an attacker has read
+  it. Nothing he can see may be fixed: every attack gets its own wording, addresses,
+  formats and timing from `mirage/variety.py`. `tests/test_unpredictable.py` enforces it.
 - **Judge behaviour, not identity.** The fingerprint reads paths, status, timing
   and payloads — never the claimed identity (User-Agent, IP). An IP is a *lead*,
   never proof of a person.

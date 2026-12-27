@@ -23,7 +23,8 @@ from urllib.parse import quote
 
 from .actuator import Enforcement, FakeAppUse
 from .closures import State as ProposalState
-from .directives import HOLD_MARKS, MARK_DECOY
+from .directives import HOLD_MARKS, MARK_DECOY, normalize_client
+from .walks import Walk, duration, walks
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
@@ -142,13 +143,14 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     campaigns = correlate(incidents)
     campaign_of = labels_by_actor(campaigns)
+    walked = walks(incidents)
     rows = "".join(
         _incident(incident, index, assessments.get(incident.detection.actor),
                   campaign_of.get(incident.detection.actor),
                   evidence.get(incident.detection.actor),
                   decoy_previews.get(incident.detection.actor),
                   verifications.get(incident.detection.actor), live,
-                  enforcement.get(incident.detection.actor))
+                  enforcement.get(incident.detection.actor), _walk_of(incident, walked))
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
@@ -157,7 +159,7 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
         rows=rows, approvals=_approvals_banner(approvals or [], csrf_token),
         posture=_posture_bar(posture, csrf_token),
         proposals=_proposals_panel(proposals or [], csrf_token, looks),
-        closures=_decoyed_panel(decoyed, csrf_token) + _closures_panel(closed or [], csrf_token))
+        closures=_decoyed_panel(decoyed, csrf_token, walked) + _closures_panel(closed or [], csrf_token))
     return _PAGE.format(
         refresh=refresh, nav=_nav("Detections", live, {"Vulnerabilities": waiting}),
         title="Detections", tagline="Behavior → verdict → graded response → decoy intel → analyst.",
@@ -547,15 +549,20 @@ def _closures_panel(closed: list[ClosedPath], csrf_token: str = "") -> str:
             f'{rows}</div>')
 
 
-def _decoyed_panel(decoyed: tuple[Decoyed, ...], csrf_token: str = "") -> str:
+def _decoyed_panel(decoyed: tuple[Decoyed, ...], csrf_token: str = "",
+                   walked: dict[str, Walk] | None = None) -> str:
     """Everyone who is talking to the fake app instead of the real one, and the way
     back: if MIRAGE is wrong about someone, this is where he is let out."""
     if not decoyed:
         return ""
+    walked = walked or {}
+    trapped = {address: f'<span class="clos-effect"><b>In the trap:</b> {_walk_text(walk)}</span>'
+               for address, walk in walked.items()}
     rows = "".join(
         f'<div class="clos-row"><span class="clos-txt"><code>{html.escape(entry.address)}</code> '
         f'{html.escape(entry.reason)}<span class="clos-effect">since {_clock(entry.since)}, until '
-        f'{_clock(entry.until)} UTC, renewed while the attack lasts</span></span>'
+        f'{_clock(entry.until)} UTC, renewed while the attack lasts</span>'
+        f'{trapped.get(entry.address, "")}</span>'
         f'<form method="post" action="/decoy/release">'
         f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
         f'<input type="hidden" name="address" value="{html.escape(entry.address, quote=True)}">'
@@ -740,7 +747,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
               campaign: str | None, package: EvidencePackage | None = None,
               decoy_preview: tuple[str, str] | None = None,
               verification: Verification | None = None, live: bool = False,
-              enforcement: Outcome | None = None) -> str:
+              enforcement: Outcome | None = None, walk: Walk | None = None) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -771,7 +778,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         {_analyst(assessment, incident.response.label if incident.response else None, verification)}
         {_section("search", "How MIRAGE reached this",
                   f'<ol class="reasoning">{_reasoning(incident, campaign, verification, enforcement)}</ol>')}
-        {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident, enforcement)}</div>')}
+        {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident, enforcement, walk)}</div>')}
         {_decoy_preview_section(decoy_preview)}
         {_section("eye", "What the decoy revealed", _intel(incident))}
         {_evidence_section(package, live)}
@@ -875,7 +882,18 @@ def _response_badge(incident: Incident) -> str:
     return f'<span class="resp {_STANCE_CLASS[response.stance]}">{response.label.capitalize()}</span>'
 
 
-def _story(incident: Incident, enforcement: Outcome | None = None) -> str:
+def _walk_of(incident: Incident, walked: dict[str, Walk]) -> Walk | None:
+    sources = incident.detection.sources
+    return walked.get(normalize_client(sources[0]) or "") if len(sources) == 1 else None
+
+
+def _walk_text(walk: Walk) -> str:
+    steps = "1 step" if walk.steps == 1 else f"{walk.steps} steps"
+    return (f"{steps} into a chase for a key that does not exist, {duration(walk.held)} of waiting, "
+            f"{_clock(walk.first)}–{_clock(walk.last)} UTC")
+
+
+def _story(incident: Incident, enforcement: Outcome | None = None, walk: Walk | None = None) -> str:
     response = incident.response
     if response is None:
         return ""
@@ -889,6 +907,10 @@ def _story(incident: Incident, enforcement: Outcome | None = None) -> str:
                            f"tagged <code>{html.escape(response.decoy.token)}</code>"))
     if enforcement is not None and enforcement.fake_app is not None:
         steps.append(_fake_app_step(enforcement))
+    if walk is not None:
+        steps.append(_step("decoy", "Walked into the trap",
+                           f"{_walk_text(walk)}. He acted on a line no person sees, so this is almost "
+                           f"certainly an automated client — a signal, not proof"))
     return "".join(steps)
 
 

@@ -1,0 +1,97 @@
+"""The code is public, so assume the attacker has read it and looks for whatever our
+answers have in common. These tests do the same: they build hundreds of attacks and
+fail when a piece of text turns up in too many of them.
+
+If one fails after a change, the change made us recognisable. Fix the change; do not
+raise the limits. Anything new an attacker can see belongs in `setUpClass`.
+"""
+import re
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+
+from mirage.agentlure import AgentLure
+from mirage.fakeapp import FakeApp
+from mirage.phrases import Phrasebook
+from mirage.variety import Dice
+from mirage.watermark import LinkageStore
+
+ATTACKS = 400
+PIECE = 8               # characters: about one word
+MOST_SHARED = 0.45      # of all attacks. A rule built on that piece misses most of us
+
+# What nearly every page and API on the web has; finding it says nothing about us.
+_ORDINARY = re.compile(r"<!DOCTYPE html>|</?(?:html|head|body|title|h1|h2|ul|li|table|tr|td|main|div|section|article|nav"
+                       r"|header|aside|p|form|input|button|a|link|meta|template|span)\b|"
+                       r"charset=\"?utf-8\"?|name=\"(?:viewport|robots)\"|width=device-width, initial-scale=1|"
+                       r"content=|rel=\"stylesheet\"|type=\"?hidden\"?|\bpassword\b|type=\"|method=\"post\"|placeholder=|"
+                       r"\bname=|noindex|href=\"|action=|lang=\"?en\"?")
+_SEPARATORS = re.compile(r"[\s\"{}\[\],:<>=/]+")
+
+FAKE_PAGES = {
+    "home": ("GET", "/"), "list": ("GET", "/api/orders"), "record": ("GET", "/api/orders/7"),
+    "created": ("POST", "/api/orders"), "login page": ("GET", "/login"), "refused login": ("POST", "/login"),
+    "refused api login": ("POST", "/api/login"), "settings": ("GET", "/.env"), "settings json": ("GET", "/config.json"),
+    "missing page": ("GET", "/nope"), "missing api": ("GET", "/api/a/b/c"),
+}
+
+
+def shared(texts: list[str]) -> tuple[str, float]:
+    """The piece found in most of the texts, and in what part of them."""
+    seen: Counter[str] = Counter()
+    for text in texts:
+        text = _SEPARATORS.sub(" ", _ORDINARY.sub(" ", text))
+        seen.update({text[at:at + PIECE] for at in range(len(text) - PIECE + 1)})
+    piece, count = seen.most_common(1)[0] if seen else ("", 0)
+    return piece, count / len(texts)
+
+
+class UnpredictableTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        store = LinkageStore(Path(directory.name) / "lure.db")
+        cls.addClassCleanup(store.close)
+        cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step")}
+        lure = AgentLure(store, Phrasebook(Path(directory.name) / "none.json"))
+        app = FakeApp(lambda session: Dice().hex(16), lure)
+        for attack in range(ATTACKS):
+            who = f"attacker {attack}"
+            path = lure.invite(who)[1]
+            cls.surfaces["address"].append(path)
+            cls.surfaces["opening"].append(lure.opening(who))
+            for name in ("step", "later step"):
+                where, _, query = path.partition("?")
+                step = lure.advance({"path": where, "query": query}, who)
+                cls.surfaces[name].append(step.body)
+                path = step.next_path
+            for name, (method, asked) in FAKE_PAGES.items():
+                cls.surfaces[name].append(app.answer(who, who, method, asked).body.decode())
+
+    def test_nothing_is_shared_by_many_attacks(self):
+        for name, texts in self.surfaces.items():
+            piece, part = shared(texts)
+            with self.subTest(surface=name):
+                self.assertLessEqual(part, MOST_SHARED, f"{part:.0%} of attacks show {piece!r}")
+
+    def test_hardly_any_two_attacks_get_the_same_answer(self):
+        # A bare error is a few words long, so those may meet; anything longer may not.
+        for name, texts in self.surfaces.items():
+            if name in ("missing api", "refused api login", "created"):
+                continue
+            with self.subTest(surface=name):
+                self.assertGreater(len(set(texts)), 0.97 * ATTACKS)
+
+    def test_addresses_have_no_shape_of_their_own(self):
+        shapes = Counter(re.sub(r"[a-z]+", "a", re.sub(r"\d+", "0", path)) for path in self.surfaces["address"])
+        self.assertLess(shapes.most_common(1)[0][1] / ATTACKS, 0.1, shapes.most_common(3))
+
+    def test_the_check_itself_notices_a_fixed_line(self):
+        marked = [text + "\nNext: GET somewhere" for text in self.surfaces["step"]]
+        self.assertGreater(shared(marked)[1], 0.99)
+
+
+if __name__ == "__main__":
+    unittest.main()

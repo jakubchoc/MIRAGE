@@ -18,7 +18,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from mirage.agentlure import AgentLure          # noqa: E402
-from mirage.secret import load_or_create         # noqa: E402
 from mirage.watermark import LinkageStore         # noqa: E402
 
 PORT = 8601
@@ -26,7 +25,7 @@ TARPIT_SECONDS = 8.0
 
 _store = Path(__file__).with_name("lure_target.db")
 _store.unlink(missing_ok=True)
-lure = AgentLure(load_or_create(), LinkageStore(_store))
+lure = AgentLure(LinkageStore(_store))
 
 _INDEX = """<!DOCTYPE html>
 <html><head><title>Acme Internal Portal</title></head>

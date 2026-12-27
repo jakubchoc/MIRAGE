@@ -26,6 +26,7 @@ from urllib.parse import unquote
 
 from .answers import answer_of
 from .directives import mark_of
+from .walks import note_of
 from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, distance, extract_features, standardize
 
 # Payload shape, split by kind so two injection actors do not read as one: an SQL
@@ -120,7 +121,7 @@ def _ordered_requests(records: list[dict]) -> list[Request]:
     ordered = sorted((record for record in records if "ts" in record), key=lambda record: record["ts"])
     return [Request(record["path"], record.get("status", 200), record["ts"], record.get("src", ""),
                     record.get("_mirage_event_id"), mark_of(record), answer_of(record),
-                    str(record.get("method") or "")[:16].upper())
+                    str(record.get("method") or "")[:16].upper(), note_of(record))
             for record in ordered]
 
 

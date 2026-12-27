@@ -1,6 +1,7 @@
 """A decoyed attacker is answered by the fake app — believably, consistently,
 with nothing real in it — and the real app never hears from him."""
 import json
+import re
 import unittest
 
 from mirage.actuator import RELEASE_SECONDS, Actuator, FakeAppUse, Outcome, Enforcement
@@ -14,12 +15,11 @@ from tests.test_actuator import ATTACKER, NOW, OFFICE, ActuatorCase, _benign, _h
 from tests.test_console_guard import TOKEN, ConsoleCase
 from tests.test_edge_enforcement import VISITOR, EnforcementCase, _request
 
-SECRET = b"\x04" * 32
 MARK = "0123456789abcdef"
 
 
-def fake(secret: bytes = SECRET) -> FakeApp:
-    return FakeApp(secret, lambda session: MARK)
+def fake() -> FakeApp:
+    return FakeApp(lambda session: MARK)
 
 
 def ask(app: FakeApp, path: str, method: str = "GET", client: str = ATTACKER, accept: str = "", served=()):
@@ -30,20 +30,22 @@ class ContentTests(unittest.TestCase):
     PATHS = ("/", "/api/orders", "/api/orders/7", "/login", "/admin", "/.env", "/config.json", "/nope", "/api/orders?x=1")
 
     def test_asking_twice_gives_the_same_answer(self):
-        app, restarted = fake(), fake()
+        app = fake()
         for path in self.PATHS:
             self.assertEqual(ask(app, path), ask(app, path), path)
-            self.assertEqual(ask(app, path), ask(restarted, path), path)
 
-    def test_another_client_or_install_sees_something_else(self):
-        mine = ask(fake(), "/api/orders").body
-        self.assertNotEqual(mine, ask(fake(), "/api/orders", client=OFFICE).body)
-        self.assertNotEqual(mine, ask(fake(b"\x05" * 32), "/api/orders").body)
+    def test_another_client_or_attack_sees_something_else(self):
+        app = fake()
+        mine = ask(app, "/api/orders").body
+        self.assertNotEqual(mine, ask(app, "/api/orders", client=OFFICE).body)
+        self.assertNotEqual(mine, ask(fake(), "/api/orders").body)
 
     def test_a_record_reads_the_same_in_the_list_and_alone(self):
-        app = fake()
-        listed = json.loads(ask(app, "/api/orders").body)["data"][3]
-        self.assertEqual(json.loads(ask(app, f"/api/orders/{listed['id']}").body), listed)
+        for _ in range(20):
+            app = fake()
+            answer = json.loads(ask(app, "/api/orders").body)
+            records = answer if isinstance(answer, list) else next(v for v in answer.values() if isinstance(v, list))
+            self.assertEqual(json.loads(ask(app, f"/api/orders/{records[3]['id']}").body), records[3])
 
     def test_the_left_behind_configuration_carries_the_mark(self):
         for path in ("/.env", "/.env.production", "/config.json", "/app/settings.yml", "/credentials", "/%2eenv"):
@@ -53,10 +55,10 @@ class ContentTests(unittest.TestCase):
         json.loads(ask(fake(), "/config.json").body)
 
     def test_nothing_in_an_answer_names_the_trick(self):
-        for path in self.PATHS:
+        for path in self.PATHS * 20:
             text = ask(fake(), path).body.decode().lower()
             for word in ("decoy", "mirage", "fake", "honey", "trap", "invalid/", ".invalid"):
-                self.assertNotIn(word, text, path)
+                self.assertNotRegex(text, rf"(?<![a-z0-9]){re.escape(word)}", path)
 
     def test_nobody_logs_in(self):
         for path in ("/login", "/api/login", "/rest/user/login", "/oauth/token"):
@@ -66,7 +68,8 @@ class ContentTests(unittest.TestCase):
     def test_a_guess_misses_as_it_would_in_an_app(self):
         for path in ("/backup.zip", "/server-status", "/.git/config", "/x/y/z"):
             self.assertEqual(ask(fake(), path).status, 404, path)
-        self.assertEqual(json.loads(ask(fake(), "/api/a/b/c").body), {"error": "not found"})
+        self.assertEqual(ask(fake(), "/api/a/b/c").status, 404)
+        json.loads(ask(fake(), "/api/a/b/c").body)
 
     def test_paths_he_was_already_served_go_on_existing(self):
         app = fake()
@@ -90,7 +93,7 @@ class ContentTests(unittest.TestCase):
 class EdgeDecoyTests(EnforcementCase):
     def decoying(self, **options) -> Edge:
         edge = self.edge()
-        edge.fake_app = FakeApp(SECRET, lambda session: edge.watermarker.plant(session, "fake_config"))
+        edge.fake_app = FakeApp(lambda session: edge.watermarker.plant(session, "fake_config"))
         edge.directive_feed = DirectiveFeed(self.store, decoys=True, **options)
         return edge
 
@@ -142,7 +145,9 @@ class EdgeDecoyTests(EnforcementCase):
         self.decoy(edge)
         self.slow(ATTACKER, edge=edge)
         self.send(edge, ATTACKER, "/")
-        self.assertEqual((self.slept, self.forwarded), ([8.0], []))
+        self.assertEqual(self.forwarded, [])
+        self.assertEqual(len(self.slept), 1)
+        self.assertTrue(2.4 <= self.slept[0] <= 8.0, self.slept)    # never the same wait twice
         self.assertEqual(self.logged[-1]["enforced"], "decoy")
 
     def test_the_apps_signature_stays(self):
@@ -160,7 +165,7 @@ class EdgeDecoyTests(EnforcementCase):
         edge.on_link = lambda link, request: links.append((link, request))
         self.decoy(edge)
         body = self.send(edge, ATTACKER, "/.env").body.decode()
-        mark = next(line.split("=", 1)[1] for line in body.splitlines() if line.startswith("SERVICE_SECRET="))
+        mark = re.search(r"(?<![0-9a-f])[0-9a-f]{16}", body).group()
         self.send(edge, VISITOR, f"/internal/{mark}")
         self.assertEqual([(link.recon_session, link.slot) for link, _ in links], [(ATTACKER, "fake_config")])
         self.assertEqual(self.forwarded, [])
