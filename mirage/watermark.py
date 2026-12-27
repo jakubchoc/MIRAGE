@@ -105,6 +105,14 @@ class Watermarker:
             self._store.record(token, session, slot, now)
         return WatermarkSet(session, tuple(marks))
 
+    def plant(self, session: str, slot: str) -> str:
+        """One more mark for a session, outside the recon surface — the password in
+        a decoyed client's fake configuration file. Its use by another session is a
+        link like any other."""
+        token = _token(self._secret, session, slot)
+        self._store.record(token, session, slot, time.time())
+        return token
+
     def inspect(self, request: dict, session: str) -> Link | None:
         """A request carrying a mark minted for a DIFFERENT session is the link."""
         for token in tokens_in(request):

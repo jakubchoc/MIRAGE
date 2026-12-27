@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from .actuator import Enforcement
+from .actuator import Enforcement, FakeAppUse
 from .closures import State as ProposalState
-from .directives import HOLD_MARKS
+from .directives import HOLD_MARKS, MARK_DECOY
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
@@ -33,7 +33,7 @@ from .skeptic import Review
 from .models import View as ModelsView
 
 if TYPE_CHECKING:
-    from .actuator import Outcome
+    from .actuator import Decoyed, Outcome
     from .brain import Assessment
     from .evidence import EvidencePackage
     from .verifier import Verification
@@ -132,7 +132,8 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            live: bool = False, approvals: list | None = None,
            enforcement: dict[str, Outcome] | None = None, csrf_token: str = "",
            posture: Posture | None = None, closed: list[ClosedPath] | None = None,
-           proposals: list | None = None, looks: dict | None = None) -> str:
+           proposals: list | None = None, looks: dict | None = None,
+           decoyed: tuple[Decoyed, ...] = ()) -> str:
     assessments = assessments or {}
     enforcement = enforcement or {}
     evidence = evidence or {}
@@ -156,7 +157,7 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
         rows=rows, approvals=_approvals_banner(approvals or [], csrf_token),
         posture=_posture_bar(posture, csrf_token),
         proposals=_proposals_panel(proposals or [], csrf_token, looks),
-        closures=_closures_panel(closed or [], csrf_token))
+        closures=_decoyed_panel(decoyed, csrf_token) + _closures_panel(closed or [], csrf_token))
     return _PAGE.format(
         refresh=refresh, nav=_nav("Detections", live, {"Vulnerabilities": waiting}),
         title="Detections", tagline="Behavior → verdict → graded response → decoy intel → analyst.",
@@ -546,6 +547,25 @@ def _closures_panel(closed: list[ClosedPath], csrf_token: str = "") -> str:
             f'{rows}</div>')
 
 
+def _decoyed_panel(decoyed: tuple[Decoyed, ...], csrf_token: str = "") -> str:
+    """Everyone who is talking to the fake app instead of the real one, and the way
+    back: if MIRAGE is wrong about someone, this is where he is let out."""
+    if not decoyed:
+        return ""
+    rows = "".join(
+        f'<div class="clos-row"><span class="clos-txt"><code>{html.escape(entry.address)}</code> '
+        f'{html.escape(entry.reason)}<span class="clos-effect">since {_clock(entry.since)}, until '
+        f'{_clock(entry.until)} UTC, renewed while the attack lasts</span></span>'
+        f'<form method="post" action="/decoy/release">'
+        f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+        f'<input type="hidden" name="address" value="{html.escape(entry.address, quote=True)}">'
+        f'<button title="He reaches the real app again at once, and MIRAGE does not decoy this address '
+        f'for a day. If he is being slowed, that stays.">{_icon("rotate-ccw")}Back to the real app</button>'
+        f'</form></div>' for entry in decoyed)
+    return (f'<div class="closures"><div class="clos-head">{_icon("crosshair")}<span>In the fake app '
+            f'({len(decoyed)})</span></div>{rows}</div>')
+
+
 def _closure_row(entry: ClosedPath, csrf_token: str) -> str:
     scope = " and everything beneath it" if entry.subtree else ""
     if entry.enforced:
@@ -867,7 +887,23 @@ def _story(incident: Incident, enforcement: Outcome | None = None) -> str:
         steps.append(_step("decoy", "Decoy planted",
                            f"routed to <code>{html.escape(response.decoy.path)}</code>, "
                            f"tagged <code>{html.escape(response.decoy.token)}</code>"))
+    if enforcement is not None and enforcement.fake_app is not None:
+        steps.append(_fake_app_step(enforcement))
     return "".join(steps)
+
+
+def _fake_app_step(enforcement: Outcome) -> str:
+    where = ", ".join(f"<code>{html.escape(address)}</code>" for address in enforcement.addresses)
+    if enforcement.fake_app is FakeAppUse.ACTIVE:
+        return _step("decoy", "Sent to the fake app",
+                     f"the edge answers {where} with invented pages and records; the real app no longer "
+                     f"hears from him — until {_clock(enforcement.until)} UTC")
+    return _step("warn", "Not in the fake app", {
+        FakeAppUse.NO_EDGE: "it is decided, but no running edge sends clients there "
+                            "(it is switched off with <code>MIRAGE_FAKE_APP=off</code>)",
+        FakeAppUse.RELEASED: f"you sent {where} back to the real app; that stands for a day",
+        FakeAppUse.UNAVAILABLE: "the decision could not be handed to the edge",
+    }[enforcement.fake_app])
 
 
 def _slow_step(delay_seconds: float, enforcement: Outcome | None) -> str:
@@ -1003,6 +1039,9 @@ def _held_tag(requests: list[Request]) -> str:
     held = sum(request.enforced in HOLD_MARKS for request in requests)
     if not held:
         return ""
+    if any(request.enforced == MARK_DECOY for request in requests):
+        return ('<span class="held" title="The edge answered requests of this session from the fake app, '
+                'so its status codes are ours, not your app\'s.">in the fake app</span>')
     return (f'<span class="held" title="The edge held or refused {held} of this session\'s '
             f'{len(requests)} requests on a slow directive, so its timing and status codes '
             f'reflect our hold, not only the client.">held by MIRAGE</span>')

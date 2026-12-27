@@ -29,6 +29,11 @@ A hold is withdrawn at once when its address is still in view but no longer
 warrants it (the operator declined, the verdict changed, normal traffic showed
 up). An address that has scrolled out of view is simply left to expire.
 
+An actor cleared for DECOY is, by the same rules and for the same time, also sent
+to the fake app (mirage.fakeapp): the edge answers him itself and the real app no
+longer hears from him. The operator can end that for an address at any time
+(`release`), and MIRAGE does not send it back there for a day.
+
 What was done, and what was not and why, is kept per incident so the console can
 say it plainly. Deciding is not enforcing: without an edge reading the directives
 nothing is slowed, and the outcome says exactly that.
@@ -43,7 +48,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .directives import CAN_SLOW, HOLD_MARKS, DirectiveStore, Kind, normalize_client
+from .directives import CAN_DECOY, CAN_SLOW, HOLD_MARKS, DirectiveStore, Kind, normalize_client
 from .response import Stance
 
 if TYPE_CHECKING:
@@ -54,6 +59,8 @@ HOLD_SECONDS = 600.0
 # Normal-looking requests this shortly before an attack are read as the same
 # client warming up, not as someone else behind the address.
 LEAD_IN_SECONDS = 120.0
+# How long the operator's "back to the real app" stands against a new decision.
+RELEASE_SECONDS = 86_400.0
 
 
 class Enforcement(Enum):
@@ -68,6 +75,14 @@ class Enforcement(Enum):
     UNAVAILABLE = "unavailable"          # the directive store could not be written
 
 
+class FakeAppUse(Enum):
+    """Whether an actor cleared for DECOY is being answered by the fake app."""
+    ACTIVE = "active"            # issued, and an edge is carrying it out
+    NO_EDGE = "no_edge"          # issued, but no running edge decoys clients
+    RELEASED = "released"        # the operator sent this address back to the real app
+    UNAVAILABLE = "unavailable"  # the directive could not be stored
+
+
 _ISSUED = (Enforcement.ENFORCED, Enforcement.NO_ENFORCER)
 
 
@@ -77,6 +92,16 @@ class Outcome:
     addresses: tuple[str, ...] = ()
     delay_seconds: float = 0.0
     until: float | None = None   # wall clock
+    fake_app: FakeAppUse | None = None   # None: not cleared for DECOY, or no hold at all
+
+
+@dataclass(frozen=True)
+class Decoyed:
+    """One client the edge is answering from the fake app."""
+    address: str
+    since: float
+    until: float
+    reason: str
 
 
 @dataclass
@@ -86,6 +111,7 @@ class _Span:
     last: float
     delay: float
     reason: str
+    decoy: bool = False
 
 
 class Actuator:
@@ -97,6 +123,9 @@ class Actuator:
         self._lead_in = lead_in_seconds
         self._clock = clock
         self._issued: set[str] = set()
+        self._sent_to_fake: set[str] = set()
+        with store.session() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS decoy_releases (address TEXT PRIMARY KEY, until REAL NOT NULL)")
         self._outcomes: dict[tuple[str, ...], Outcome] = {}
         self._listening: bool | None = None
         self._lock = threading.Lock()
@@ -107,11 +136,12 @@ class Actuator:
         now = self._clock()
         try:
             listening = self._store.enforcer_seen(CAN_SLOW)
+            decoying = self._store.enforcer_seen(CAN_DECOY)
         except sqlite3.Error:
-            listening = False
+            listening = decoying = False
         spans = _hostile_spans(incidents)
         shared = _shared_addresses(incidents, spans, self._lead_in)
-        decisions = {address: self._decide(address, span, address in shared, now, listening)
+        decisions = {address: self._decide(address, span, address in shared, now, listening, decoying)
                      for address, span in spans.items()}
 
         outcomes: dict[tuple[str, ...], Outcome] = {}
@@ -134,7 +164,15 @@ class Actuator:
                 self._store.revoke(Kind.SLOW_CLIENT, address)
             except sqlite3.Error:
                 pass  # it still expires on its own
+        faked = {address for address, outcome in decisions.items()
+                 if outcome.fake_app in (FakeAppUse.ACTIVE, FakeAppUse.NO_EDGE)}
+        for address in (self._sent_to_fake - faked) & in_view:
+            try:
+                self._store.revoke(Kind.DECOY_CLIENT, address)
+            except sqlite3.Error:
+                pass
         with self._lock:
+            self._sent_to_fake = (self._sent_to_fake - in_view) | faked
             self._issued = (self._issued - in_view) | held
             self._outcomes = outcomes
             self._listening = listening
@@ -150,8 +188,47 @@ class Actuator:
         with self._lock:
             return self._outcomes.get(incident.detection.sources)
 
+    def decoyed(self) -> tuple[Decoyed, ...]:
+        """Everyone being sent to the fake app now, longest there first."""
+        return tuple(Decoyed(directive.target, directive.issued_at, directive.expires_at, directive.reason)
+                     for directive in self._store.active() if directive.kind is Kind.DECOY_CLIENT)
+
+    def release(self, address: str) -> bool:
+        """The operator's word: this client goes back to the real app, now and for a
+        day. Slowing him is a separate decision and stays as it is."""
+        client = normalize_client(address)
+        if client is None:
+            return False
+        now = self._clock()
+        with self._store.session() as db:
+            db.execute("DELETE FROM decoy_releases WHERE until <= ?", (now,))
+            db.execute("INSERT OR REPLACE INTO decoy_releases (address, until) VALUES (?, ?)",
+                       (client, now + RELEASE_SECONDS))
+        return self._store.revoke(Kind.DECOY_CLIENT, client, "sent back to the real app by the operator")
+
+    def _send_to_fake_app(self, address: str, seconds: float, reason: str, now: float,
+                          decoying: bool) -> FakeAppUse:
+        try:
+            # Released and issued in this order under two transactions: a release that
+            # lands between them is honoured by the check after the directive is stored.
+            if self._released(address, now):
+                return FakeAppUse.RELEASED
+            if self._store.issue(Kind.DECOY_CLIENT, address, 0, seconds, reason) is None:
+                return FakeAppUse.UNAVAILABLE
+            if self._released(address, now):
+                self._store.revoke(Kind.DECOY_CLIENT, address)
+                return FakeAppUse.RELEASED
+        except (sqlite3.Error, ValueError):
+            return FakeAppUse.UNAVAILABLE
+        return FakeAppUse.ACTIVE if decoying else FakeAppUse.NO_EDGE
+
+    def _released(self, address: str, now: float) -> bool:
+        with self._store.session() as db:
+            row = db.execute("SELECT until FROM decoy_releases WHERE address = ?", (address,)).fetchone()
+        return row is not None and row[0] > now
+
     def _decide(self, address: str, span: _Span, shared: bool, now: float,
-                listening: bool) -> Outcome:
+                listening: bool, decoying: bool) -> Outcome:
         if shared:
             return Outcome(Enforcement.SHARED_ADDRESS, (address,))
         remaining = min(span.last + self._hold - now, self._hold)
@@ -163,8 +240,9 @@ class Actuator:
             return Outcome(Enforcement.UNAVAILABLE, (address,), span.delay)
         if directive is None:
             return Outcome(Enforcement.AT_CAPACITY, (address,), span.delay)
+        fake_app = self._send_to_fake_app(address, remaining, span.reason, now, decoying) if span.decoy else None
         return Outcome(Enforcement.ENFORCED if listening else Enforcement.NO_ENFORCER,
-                       (address,), span.delay, directive.expires_at)
+                       (address,), span.delay, directive.expires_at, fake_app)
 
 
 def _calls_for_hold(incident: Incident) -> bool:
@@ -189,14 +267,16 @@ def _hostile_spans(incidents: list[Incident]) -> dict[str, _Span]:
         if not moments:
             continue
         reason = f"{incident.response.label} {incident.detection.actor}"
+        decoy = incident.response.stance is Stance.DECOY
         span = spans.get(addresses[0])
         if span is None:
             spans[addresses[0]] = _Span(min(moments), max(moments),
-                                        incident.response.delay_seconds, reason)
+                                        incident.response.delay_seconds, reason, decoy)
         else:
             span.first = min(span.first, *moments)
             span.last = max(span.last, *moments)
             span.delay = max(span.delay, incident.response.delay_seconds)
+            span.decoy = span.decoy or decoy
     return spans
 
 

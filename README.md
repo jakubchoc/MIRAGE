@@ -402,6 +402,32 @@ two-second hand-over); a slowed client looks slow, so requests the edge itself
 held are marked in the log and never counted as evidence of innocence; and an
 attacker spread across many addresses is flagged but not held.
 
+### The fake app — a committed attacker stops talking to yours
+An attacker cleared for **decoy** (a run of attack payloads, or overwhelming
+enumeration) is held like any slowed client, and the edge also answers him itself,
+from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
+
+- **What he gets:** pages, API records, a login that lets nobody in, and a
+  forgotten configuration file whose password is a mark. If that password comes
+  back from another address, the edge recognises it and prints `MARK REUSED`.
+- **Nothing real in it.** The content is invented, keyed by the install secret, the
+  client and the path: asking twice gives the same answer, and no two installs
+  look alike. The only thing it takes over is which paths he had already been
+  served himself, so the site does not fall apart under his hands.
+- **The same narrow rules as slowing:** one address, a confidently hostile verdict,
+  never an address that also shows normal traffic, `MIRAGE_TRUSTED_PROXIES`
+  declared, your **Approve** in Advisor mode, and over ten minutes after his last
+  hostile request.
+- **A way out.** The console lists everyone **In the fake app**; **Back to the real
+  app** ends it at once and keeps MIRAGE from sending that address there for a day.
+  `MIRAGE_FAKE_APP=off` switches it off.
+
+Honest limits: it is a stage set. What he creates is not there afterwards, the pages
+do not look like yours, and a careful human will notice the change; it is built
+for automated attackers. An innocent visitor behind the same address whom MIRAGE
+has not seen yet gets it too. `MARK REUSED` is printed by the edge and does not yet
+show in the console.
+
 ### Closing a path — taking a hole away until it is fixed
 When a hole is being used, the fastest safe move is usually not a patch but to
 take the path away. A closed path is answered `503` by the edge, without the app
@@ -706,6 +732,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
   bodies.py             read a request body whole and exactly once, or refuse the request
+  fakeapp.py            what a decoyed attacker is answered by instead of the real app
   edge.py               reverse-proxy shim — weave marks into a real app, catch reuse at the edge
   response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
   approval.py           supervised mode — hold a consequential action for operator approval

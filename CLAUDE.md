@@ -44,7 +44,11 @@ expiring "slow this client" directive to `~/.mirage/directives.db`, and the edge
 sessions, only until ten minutes past the last hostile request, never for an
 address that also shows normal traffic. The edge slows nobody until
 `MIRAGE_TRUSTED_PROXIES` says who may set `CF-Connecting-IP` (`none` = clients
-connect directly). `closures.py` + `paths.py` close a path: `mirage close <path>`
+connect directly). A cleared DECOY also issues `decoy_client`: the edge answers that
+address from `fakeapp.py` (keyed, deterministic, no model, nothing real) and never
+contacts the upstream; requests are logged `enforced: decoy` and count as shaped by
+us. `Actuator.release` (console: Back to the real app) ends it for a day;
+`MIRAGE_FAKE_APP=off` turns it off. `closures.py` + `paths.py` close a path: `mirage close <path>`
 (the operator's lever) issues
 an expiring `block_path`/`block_subtree` directive and the edge answers that
 path 503 for everyone, under every spelling a router might accept

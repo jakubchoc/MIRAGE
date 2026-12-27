@@ -121,7 +121,7 @@ announced as an alert, remembered across restarts).
 | --- | --- | --- | --- |
 | in one line | rules only | AI advises, you decide | AI decides and acts |
 | analyst, verifier, per-attacker agents | rule-based only; no model is asked | a model writes the assessment and the second opinion | the same, and its call drives the response |
-| slowing / decoying an attacker | the rule acts by itself on a confirmed attacker | held until you press **Approve** | acts by itself |
+| slowing an attacker, or answering him from the fake app | the rule acts by itself on a confirmed attacker | held until you press **Approve** | acts by itself |
 | closing a path | only you | a request becomes a **proposal**; you press the button | an agent may close it **to the attacker** without asking; for everyone it still proposes (unless `MIRAGE_AGENT_CLOSES=everyone`) |
 | needs a model | no | no (falls back to rules for the advice) | yes — the button is disabled without one |
 
