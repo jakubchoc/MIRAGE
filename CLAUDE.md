@@ -23,6 +23,13 @@ project, not a detail of style. Do not "simplify" it away.
   the operator's server (`mirage/phrases.py`, `~/.mirage/phrases.json`, replaced daily).
   Never commit a generated stock, never print one into docs, logs or issues. The word
   lists in the code are only the fallback.
+- **The defended app's own look is not a breach.** The fake app repeats what this client
+  was already given and dresses invented pages in it (`mirage/seen.py`,
+  `mirage/likeness.py`). Two rules there: nobody gets anything he was not given before,
+  and a fake answer is always `no-store`, or a cache in front of us would hand it to
+  ordinary visitors.
+- **Tests of random output run many times** before a pull request. One green run proves
+  little.
 - **Recognise by lookup, not by shape.** What we handed out is stored; a pattern that
   finds our own marks would find them for the attacker too.
 - **`tests/test_unpredictable.py` guards this.** If it fails, the change is wrong, not

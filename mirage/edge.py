@@ -47,6 +47,7 @@ from .fakeapp import FakeApp
 from .fingerprint import Request
 from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
+from .seen import Seen
 from .variety import Episodes
 from .watermark import Link, WatermarkSet, Watermarker
 from .weave import bland, into_html, into_json, refusal
@@ -171,6 +172,8 @@ class Edge:
     agentlure: AgentLure | None = field(default=None, repr=False)
     # Told when a mark comes back from another session than the one it was given to.
     on_link: Callable[[Link, dict], None] | None = field(default=None, repr=False)
+    # What each client was given by the real app, for the fake one to go on from.
+    _given: Seen = field(init=False, default_factory=Seen, repr=False, compare=False)
     # How we answer each client when we answer ourselves (mirage.weave).
     _voices: Episodes = field(init=False, default_factory=Episodes, repr=False, compare=False)
     _signature: tuple[tuple[str, str], ...] = field(init=False, default=(), repr=False)
@@ -327,10 +330,18 @@ class Edge:
                                     headers.values(), body)))
         self._remember(session, request, response.status, answer)
         if method.upper() != "HEAD":
+            kept = response.headers
             response = self._maybe_inject(response, session)
+            if answer is not None and self._may_keep(kept):
+                # As he got it, with whatever we wove into it, but with the app's own headers.
+                self._given.note(client, request, method.upper(), response.status, kept, response.body)
         self._log(request, method, response.status, answer)
         self._capture(response)
         return response
+
+    def _may_keep(self, headers: list[tuple[str, str]]) -> bool:
+        return (self.directive_feed is not None and self.directive_feed.decoys
+                and "no-store" not in _header(headers, "cache-control").lower())
 
     def _lead_on(self, request: dict, session: str, method: str) -> Proxied | None:
         """The next step of the chase, if a decoyed client walked one of its own. A
@@ -350,11 +361,17 @@ class Edge:
         """Answer a decoyed client from the fake app. The upstream is not contacted."""
         with self._seen_lock:
             served = [seen.path for seen in self._seen.get(session, []) if seen.status == 200]
-        answer = self.fake_app.answer(client, session, method.upper(), request["path"],
-                                      _header(list(headers.items()), "accept"), served)
+        sent = list(headers.items())
+        given = self._given.of(client, request)
+        self._given.keep(client)
+        answer = self.fake_app.answer(client, session, method.upper(), request["path"], _header(sent, "accept"), served,
+                                      request.get("query", ""), given,
+                                      bool(_header(sent, "if-none-match") or _header(sent, "if-modified-since")))
         self._log({**request, "enforced": MARK_DECOY}, method, answer.status)
         described = [("Content-Type", answer.content_type)] if answer.content_type else []
-        return Proxied(answer.status, [*self._signature, *described, *answer.headers, ("Cache-Control", "no-store")],
+        # Never to be kept by a cache in front of us, which would hand it to everyone.
+        return Proxied(answer.status, [*(() if answer.whole else self._signature), *described, *answer.headers,
+                                       ("Cache-Control", "no-store")],
                        answer.body, origin=ResponseOrigin.DECOY)
 
     def _capture(self, response: Proxied) -> None:
