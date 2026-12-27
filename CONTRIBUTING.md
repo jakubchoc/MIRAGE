@@ -23,6 +23,9 @@ public surface.
 python -m unittest discover -s tests
 ```
 
+The same tests run on GitHub for every pull request (`.github/workflows/ci.yml`),
+on Python 3.11 to 3.13, together with a build of the Docker image.
+
 Every change that touches behaviour needs a test. Tests are stdlib `unittest`,
 no pip. Keep them fast and deterministic; a couple of deception tests really
 sleep the tarpit, so inject a small `tarpit_seconds` in their setup if you add
