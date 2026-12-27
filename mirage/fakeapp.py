@@ -5,12 +5,15 @@ answers them from here. He gets plausible pages, an API with records in it, a
 login that never lets him in, and a forgotten configuration file whose password
 is a mark of ours. None of it is real, and the real app never hears from him.
 
-Three rules decide what may appear in an answer:
+Four rules decide what may appear in an answer:
 
-  nothing real       Only invented content. The one thing taken from the defended
-                     app is which paths THIS client was already served before he
-                     was decoyed: those go on existing for him, so the site does
-                     not fall apart under his hands. He learns nothing from it.
+  nothing new        Whatever is taken from the defended app, THIS client was given it
+                     before he was decoyed. All else is invented, so he learns
+                     nothing here.
+  what he has seen   A page the real app gave him is given to him again, byte for byte
+  stays              (mirage.seen), and what he has not seen is invented to look like
+                     it (mirage.likeness). Without a page to go by, the look is
+                     thrown like everything else.
   the same while     Within one attack the same question gets the same answer, as
   it lasts           it would from an app.
   never the same     Every attack throws its own dice (mirage.variety): the markup,
@@ -34,8 +37,8 @@ It holds whoever comes, whatever he works with:
 No model is asked and nothing is looked up: this runs in the request path.
 
 It is a stage set, not a simulation. What he creates is acknowledged and
-forgotten, and a careful human can find that out. It is built for automated
-attackers, and for the minutes until a hold ends.
+forgotten, and a careful human can find that out. An app that draws itself with scripts keeps
+its look, but what it asks for beyond what he has seen is answered by invention.
 """
 from __future__ import annotations
 
@@ -50,10 +53,14 @@ from datetime import date, timedelta
 from typing import Protocol
 from urllib.parse import unquote
 
+from .likeness import Likeness
+from .seen import Given
 from .variety import Dice, Episodes
+from .weave import into_html
 
 _MAX_CLIENTS = 1024
 _MAX_KNOWN = 200
+_MAX_LIKENESSES = 64
 _MAX_TITLE = 60
 
 _API = re.compile(r"(^|/)(api|rest|graphql|v\d+)(/|$)|\.json$", re.IGNORECASE)
@@ -127,6 +134,7 @@ class FakeAnswer:
     content_type: str
     body: bytes
     headers: tuple[tuple[str, str], ...] = ()
+    whole: bool = False     # the headers are all there is: an answer the real app gave him
 
 
 class Lure(Protocol):
@@ -147,13 +155,21 @@ class FakeApp:
         self._lure = lure
         self._episodes = episodes if episodes is not None else Episodes()
         self._known: OrderedDict[str, frozenset[str]] = OrderedDict()
+        self._likenesses: OrderedDict[str, tuple[Dice, tuple[Given, ...], Likeness]] = OrderedDict()
         self._lock = threading.Lock()
 
     def answer(self, client: str, session: str, method: str, path: str, accept: str = "",
-               served_before: Iterable[str] = ()) -> FakeAnswer:
+               served_before: Iterable[str] = (), query: str = "", given: tuple[Given, ...] = (),
+               has_copy: bool = False) -> FakeAnswer:
         """The answer to one request. `served_before` — paths the real app already
-        served this client — is read only the first time he is seen here."""
+        served this client — is read only the first time he is seen here. `given` are
+        those of its answers we still have. `has_copy`: he only asks whether his own
+        copy is still good."""
         dice = self._episodes.of(client)
+        if given:
+            answer = self._as_before(dice, client, session, method, path, query, accept, given, has_copy)
+            if answer is not None:
+                return answer
         path = _plain(path)
         known = self._remembered(client, served_before)
         api = bool(_API.search(path)) or ("json" in accept.lower() and "html" not in accept.lower())
@@ -177,9 +193,97 @@ class FakeApp:
             return self._listing(dice, session, path, known)
         return self._guessed(dice, session, path, known, api)
 
+    def _as_before(self, dice: Dice, client: str, session: str, method: str, raw: str, query: str, accept: str,
+                   given: tuple[Given, ...], has_copy: bool) -> FakeAnswer | None:
+        """The answer of an app he knows: the one he already got, or one like it. None
+        when nothing he has seen helps, and the answer has to be made from nothing."""
+        path, reading = _plain(raw), method in ("GET", "HEAD")
+        api = bool(_API.search(path)) or ("json" in accept.lower() and "html" not in accept.lower())
+        if reading:
+            again = next((one for one in reversed(given)
+                          if one.status == 200 and (one.path, one.query) == (raw, query)), None)
+            if again is not None:
+                return self._repeat(dice, session, again)
+            if _ASSET.search(path) and has_copy:
+                return FakeAnswer(304, "", b"")
+        if _CONFIG.search(path) and "/.git/" not in path:
+            return None
+        like = self._likeness(client, dice, given)
+        if not reading:
+            title = like.title(path) or _title(path)
+            if not (_LOGIN.search(path) or like.signs_in(path)):
+                made = None if api else like.dressed(path, title)
+                return self._like(200, self._with_lure(dice, session, made[0].encode("utf-8", "replace")),
+                                  made[1]) if made else None
+            refused = [one for one in given if one.status in (401, 403) and one.method == method]
+            form = next((one for one in reversed(given) if one.status == 200 and _plain(one.path) == path), None)
+            if refused:
+                return self._repeat(dice, session, refused[-1])
+            if form is not None and not api:
+                return self._repeat(dice, session, form)
+            made = None if api else like.dressed(path, title)
+            return self._like(401, made[0].encode("utf-8", "replace"), made[1]) if made else None
+        if _ASSET.search(path):
+            return self._missing(dice, client, session, path, api, given, None)
+        if api:
+            found = like.record(path)
+            if found is not None:
+                body = json.dumps(found[0], ensure_ascii=False, separators=(",", ":"))
+                return self._like(200, body.encode("utf-8"), found[1])
+            return self._missing(dice, client, session, path, api, given, None) if like.records else None
+        visited = any(one.status == 200 and _plain(one.path) == path for one in given)
+        made = like.dressed(path, "") if visited else like.page(path)
+        if made is None and like.pages and _lucky(dice, path):
+            made = like.dressed(path, _title(path))
+        if made is not None:
+            page = made[0].encode("utf-8", "replace")
+            return self._like(200, self._with_lure(dice, session, page), made[1])
+        return self._missing(dice, client, session, path, api, given, like.shell)
+
+    def _likeness(self, client: str, dice: Dice, given: tuple[Given, ...]) -> Likeness:
+        with self._lock:
+            kept = self._likenesses.get(client)
+        if kept is None or kept[0] is not dice or kept[1] != given:
+            kept = (dice, given, Likeness(given, dice))
+        with self._lock:
+            self._likenesses[client] = kept
+            self._likenesses.move_to_end(client)
+            while len(self._likenesses) > _MAX_LIKENESSES:
+                self._likenesses.popitem(last=False)
+        return kept[2]
+
+    def _repeat(self, dice: Dice, session: str, one: Given) -> FakeAnswer:
+        body = self._with_lure(dice, session, one.body) if "html" in one.kind and one.status == 200 else one.body
+        return self._like(one.status, body, one)
+
+    def _like(self, status: int, body: bytes, one: Given) -> FakeAnswer:
+        kind = next((value for name, value in one.headers if name.lower() == "content-type"), "")
+        return FakeAnswer(status, kind, body, tuple(header for header in one.headers if header[0].lower() != "content-type"), True)
+
+    def _with_lure(self, dice: Dice, session: str, page: bytes) -> bytes:
+        return into_html(page, [self._lure.invite(session)[0]], dice) if self._lure is not None else page
+
+    def _missing(self, dice: Dice, client: str, session: str, path: str, api: bool, given: tuple[Given, ...],
+                 shell: Given | None) -> FakeAnswer | None:
+        """How this app says that there is nothing here, if he has been told so before."""
+        if shell is not None:
+            return self._repeat(dice, session, shell)       # it answers every address with one page
+        misses = [one for one in given if one.status == 404]
+        one = next((one for one in reversed(misses) if ("json" in one.kind) == api), None)
+        if one is None:
+            made = None if api else self._likeness(client, dice, given).dressed(path, "404", f"<p>{html.escape(path)}</p>")
+            return self._like(404, made[0].encode("utf-8", "replace"), made[1]) if made else (
+                self._refusal(dice, session, 404, _NOT_FOUND, True) if api else None)
+        body, told = one.body, _plain(one.path)
+        if len(told) > 3:       # many apps repeat the address they were asked for
+            quoted = json.dumps(path)[1:-1] if "json" in one.kind else html.escape(path)
+            for old in {told, html.escape(told)}:
+                body = body.replace(old.encode("utf-8", "replace"), quoted.encode("utf-8", "replace"))
+        return self._like(404, body, one)
+
     def _guessed(self, dice: Dice, session: str, path: str, known: frozenset[str], api: bool) -> FakeAnswer:
         """An address nobody gave him. Most are missing, as in any app; some are not."""
-        if dice.number(100, "guess", path) >= 4 + dice.number(14, "luck"):
+        if not _lucky(dice, path):
             return self._refusal(dice, session, 404, _NOT_FOUND, api)
         find = dice.number(3, "find", path)
         if api or find == 0:
@@ -313,6 +417,11 @@ class FakeApp:
             text = f"var {dice.pick(_NOUNS, 'js')}_{dice.base36(5, 'js')}={dice.number(10 ** 6, 'js')};\n"
             return FakeAnswer(200, "text/javascript", text.encode("ascii"))
         return self._refusal(dice, session, 404, _NOT_FOUND, False)
+
+
+def _lucky(dice: Dice, path: str) -> bool:
+    """Does a guess seem to hit? The share differs per attack."""
+    return dice.number(100, "guess", path) < 4 + dice.number(14, "luck")
 
 
 def _form(dice: Dice) -> str:

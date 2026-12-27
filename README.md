@@ -410,12 +410,17 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
 - **What he gets:** pages, API records, a login that lets nobody in, and a
   forgotten configuration file whose password is a mark. If that password comes
   back from another address, the edge recognises it and prints `MARK REUSED`.
-- **Nothing real in it.** The content is invented. During one attack asking twice
-  gives the same answer. The only thing it takes over is which paths he had already been
-  served himself, so the site does not fall apart under his hands.
+- **It looks like your site.** A page he has already seen is given to him again
+  unchanged. A page he has not seen is made from the ones he has: your header, menu,
+  styles and language, with the content in the middle invented. Records of your API keep
+  their fields. So a person who was browsing your site a moment ago stays on it.
+- **He learns nothing new.** Everything taken from your app is something this client was
+  given before; two people behind one address do not get each other's pages. For this
+  the edge keeps recent answers in memory, for at most an hour, never on disk. What your
+  app marks `Cache-Control: no-store` is not kept, and `MIRAGE_FAKE_APP=off` keeps nothing.
 - **Never the same twice.** This code is public, so whoever attacks you may have read
-  it. Every attack therefore gets its own page markup, field names, records, error
-  texts and waiting times, thrown from random numbers that exist only in memory.
+  it. Every attack therefore gets its own invented content, addresses, records and waiting
+  times, and its own markup where there is no page of yours to go by, thrown from random numbers that exist only in memory.
 - **It holds whoever comes.** A script that follows links finds new pages without end. A
   script that guesses addresses gets false finds, a different share in every attack, and
   cannot tell which. A script that tries stolen passwords spends them on a login that
@@ -438,9 +443,10 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
   app** ends it at once and keeps MIRAGE from sending that address there for a day.
   `MIRAGE_FAKE_APP=off` switches it off.
 
-Honest limits: it is a stage set. What he creates is not there afterwards, the pages
-do not look like yours, and a careful human will notice the change; it is built
-for automated attackers. An innocent visitor behind the same address whom MIRAGE
+Honest limits: it is a stage set. What he creates is not there afterwards. Invented
+pages mix texts he has read before, so a person who reads closely, or compares with
+another device, can notice. An app that draws itself with scripts (React, Angular) keeps
+its look, but data it asks for that he has not seen is invented or missing. An innocent visitor behind the same address whom MIRAGE
 has not seen yet gets it too. `MARK REUSED` is printed by the edge and does not yet
 show in the console.
 
@@ -748,6 +754,8 @@ mirage/                 the detection spine (pillar 1, runnable)
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
   variety.py            never the same twice: the random source behind everything we fake
   phrases.py            the lure's wording, written by your model and kept on your server
+  seen.py               what each client was given, to be given to him again
+  likeness.py           invents more of your site from the pages he has seen
   visits.py             how busy the fake app keeps each decoyed client
   weave.py              addresses, hidden lines and short answers, different in every attack
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)

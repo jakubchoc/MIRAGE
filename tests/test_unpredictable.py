@@ -16,7 +16,9 @@ from mirage.agentbait import AgentBait
 from mirage.agentlure import AgentLure
 from mirage.appmodel import learn
 from mirage.fakeapp import FakeApp
+from mirage.likeness import Likeness
 from mirage.phrases import Phrasebook
+from mirage.seen import Given
 from mirage.variety import Dice
 from mirage.watermark import LinkageStore, Watermarker
 from mirage.weave import bland, into_html, into_json, refusal
@@ -42,7 +44,7 @@ FAKE_PAGES = {
 
 
 # A bare error or a bare "fine" is a few words long, so two attacks may meet in one.
-SHORT = {"missing api", "refused api login", "created", "bland", "refused 400", "refused 413", "refused 429", "refused 503"}
+SHORT = {"sign-in", "missing api", "refused api login", "created", "bland", "refused 400", "refused 413", "refused 429", "refused 503"}
 
 
 def shared(texts: list[str]) -> tuple[str, float]:
@@ -64,7 +66,7 @@ class UnpredictableTests(unittest.TestCase):
         cls.addClassCleanup(store.close)
         cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step",
                                                                  "invented address", "invented page", "agent line", "agent address",
-                                                                 "marked page", "marked answer", "mark", "bland",
+                                                                 "marked page", "marked answer", "mark", "bland", "sign-in",
                                                                  "refused 400", "refused 413", "refused 429", "refused 503")}
         lure = AgentLure(store, Phrasebook(Path(directory.name) / "none.json"))
         bait = AgentBait(store, Phrasebook(Path(directory.name) / "none.json"))
@@ -83,6 +85,9 @@ class UnpredictableTests(unittest.TestCase):
                 into_html(b"<html><head></head><body></body></html>", [line, marks["api_endpoint"].artifact], voice).decode())
             cls.surfaces["marked answer"].append(json.dumps(into_json({}, marks["api_param"].token, voice)))
             cls.surfaces["bland"].append(" ".join(map(str, bland(voice)[1:])))
+            site = Given("/", "", "GET", 200, (("Content-Type", "text/html"),),
+                         b"<header>a b<a href=/login>l</a></header><h1>c</h1><p>d</p><p>e</p>")
+            cls.surfaces["sign-in"].append(Likeness((site,), voice)._form("").lower())
             for status in (400, 413, 429, 503):
                 cls.surfaces[f"refused {status}"].append(refusal(voice, status)[1])
             cls.surfaces["address"].append(path)
