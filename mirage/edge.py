@@ -345,8 +345,7 @@ class Edge:
         step = self.agentlure.advance(request, session) if self.agentlure is not None else None
         if step is None or step.cross_identity:
             return None
-        self._log({**request, "enforced": MARK_DECOY,
-                   "lure": {"step": step.depth + 1, "held": request.get("held", 0.0)}}, method, 200)
+        self._log({**request, "enforced": MARK_DECOY, "lure_step": step.depth + 1}, method, 200)
         return Proxied(200, [*self._signature, ("Content-Type", step.content_type),
                              ("Cache-Control", "no-store")], step.body.encode("utf-8"), origin=ResponseOrigin.DECOY)
 

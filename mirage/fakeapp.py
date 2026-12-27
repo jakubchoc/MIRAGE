@@ -20,8 +20,16 @@ Three rules decide what may appear in an answer:
                      string that shows in an answer; tests/test_unpredictable.py
                      fails when all answers share one.
 
-Its pages and the configuration file can also carry the opening of the agent lure
-(mirage.agentlure). The edge serves the steps that follow.
+It holds whoever comes, whatever he works with:
+
+  one who follows    Every page links to more invented pages, without end. Which
+  links              addresses are ours is computed, not remembered.
+  one who guesses    Some guesses, a share that differs per attack, seem to exist.
+                     His list of finds is worthless, and he cannot tell which.
+  one who tries      No login ever works, so a list of stolen passwords is spent
+  passwords          here and says nothing about the real accounts.
+  one who reads      Pages and the configuration file can carry the opening of the
+                     agent lure (mirage.agentlure). The edge serves the steps.
 
 No model is asked and nothing is looked up: this runs in the request path.
 
@@ -77,6 +85,10 @@ _NOT_FOUND = ("not found", "Not Found", "resource not found", "no such resource"
               "The requested page does not exist", "no match", "page not found")
 _NO_LOGIN = ("invalid credentials", "Wrong user name or password", "authentication failed", "Unauthorized",
              "login failed", "bad username or password", "The details you entered are not correct", "access denied")
+_FORBIDDEN = ("forbidden", "Forbidden", "You do not have permission", "not allowed", "Restricted area", "access denied",
+              "insufficient rights", "This page is private")
+_SECTIONS = ("news", "catalog", "archive", "products", "people", "projects", "docs", "library", "topics", "places", "events",
+             "guides", "notes", "gallery", "releases", "partners", "stories", "updates", "regions", "brands", "teams", "offers")
 _ERRORS = ("error", "message", "msg", "detail", "reason", "title", "errorMessage")
 _SIGN_IN = ("Sign in", "Log in", "Login", "Member login", "Account access", "Welcome back", "Staff sign-in")
 _USER = ("username", "email", "login", "user", "account", "j_username", "userName")
@@ -98,6 +110,11 @@ _FILLER = (  # no addresses: an invented domain is either someone's or a giveawa
            ("THEME", ("light", "dark", "default")), ("TRACING", ("off", "on", "0")), ("BACKUPS", ("daily", "weekly", "7")),
            ("CURRENCY", ("EUR", "USD", "GBP", "CZK")), ("PAGE_SIZE", ("20", "25", "50")), ("TIMEOUT", ("15", "30", "60")),
            ("MAINTENANCE", ("off", "false", "no")), ("CDN", ("on", "off")), ("RETRIES", ("3", "5")))
+# How the address of an invented page is built; each attack uses one of these.
+_LINKS = ("/{section}/{slug}-{number}", "/{section}/{number}/{slug}", "/{section}/{slug}/{number}", "/{section}/{number}-{slug}",
+          "/{slug}/{section}/{number}", "/{section}/{slug}_{number}.html", "/{number}/{section}/{slug}", "/{section}/{slug}.{number}")
+_PARTS = {"section": "(?P<section>[a-z]{1,20})", "slug": "(?P<slug>[a-z_-]{1,60})", "number": "(?P<number>[0-9]{1,8})"}
+_LINKED = tuple(re.compile(re.sub(r"\\\{(\w+)\\\}", lambda part: _PARTS[part[1]], re.escape(link))) for link in _LINKS)
 _ACCOUNTS = ("svc", "app", "backend", "deploy", "sync", "report", "batch", "integration", "worker", "importer")
 # What stands in front of a mark. It must end in something that is not a hex digit,
 # because a mark is found again as sixteen of them in a row (mirage.watermark).
@@ -156,7 +173,20 @@ class FakeApp:
             return self._page(dice, session, 200, dice.pick(_SIGN_IN, "sign in"), _form(dice))
         if not api and (path == "/" or path in known):
             return self._listing(dice, session, path, known)
-        return self._refusal(dice, session, 404, _NOT_FOUND, api)
+        if not api and _invented(dice, path):
+            return self._listing(dice, session, path, known)
+        return self._guessed(dice, session, path, known, api)
+
+    def _guessed(self, dice: Dice, session: str, path: str, known: frozenset[str], api: bool) -> FakeAnswer:
+        """An address nobody gave him. Most are missing, as in any app; some are not."""
+        if dice.number(100, "guess", path) >= 4 + dice.number(14, "luck"):
+            return self._refusal(dice, session, 404, _NOT_FOUND, api)
+        find = dice.number(3, "find", path)
+        if api or find == 0:
+            return self._refusal(dice, session, 403, _FORBIDDEN, api)
+        if find == 1:
+            return self._page(dice, session, 200, dice.pick(_SIGN_IN, "sign in"), _form(dice))
+        return self._listing(dice, session, path, known)
 
     def _remembered(self, client: str, served_before: Iterable[str]) -> frozenset[str]:
         with self._lock:
@@ -233,12 +263,13 @@ class FakeApp:
         nav = "".join(f'<a href="{html.escape(link, quote=True)}">{html.escape(_label(link, dice))}</a> ' for link in links)
         names = [f"{dice.pick(_ADJECTIVES, path, index, 1)} {dice.pick(_NOUNS, path, index, 2)}"
                  for index in range(3 + dice.number(7, path, "rows"))]
+        names = [f'<a href="{_page_link(dice, path, index, name)}">{name}</a>' for index, name in enumerate(names)]
         style = dice.number(4, "rows as")
         if style == 0:
             rows = "<ul>" + "".join(f"<li>{name}</li>" for name in names) + "</ul>"
         elif style == 1:
-            rows = "<table>" + "".join(f"<tr><td>{name}</td><td>{dice.number(9000, path, name) / 100:.2f}</td></tr>"
-                                       for name in names) + "</table>"
+            rows = "<table>" + "".join(f"<tr><td>{name}</td><td>{dice.number(9000, path, index) / 100:.2f}</td></tr>"
+                                       for index, name in enumerate(names)) + "</table>"
         elif style == 2:
             rows = "".join(f"<article><h2>{name}</h2></article>" for name in names)
         else:
@@ -304,6 +335,26 @@ def _is_collection(path: str) -> bool:
 def _title(path: str) -> str:
     words = path.strip("/").rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("-", " ").replace("_", " ").strip()
     return words[:_MAX_TITLE].capitalize() or "Home"
+
+
+def _page_link(dice: Dice, page: str, index: int, name: str) -> str:
+    """The address of a page that does not exist until someone asks for it."""
+    section = dice.pick(dice.some(_SECTIONS, 5, "sections"), page, index, "section")
+    slug = name.lower().replace(" ", dice.pick(("-", "_"), "slug joint"))
+    if dice.number(2, "long slug"):
+        slug += dice.pick(("-", "_"), "slug joint") + dice.pick(_PEOPLE, page, index, "slug")
+    return _LINKS[dice.number(len(_LINKS), "link")].format(section=section, slug=slug, number=_page_number(dice, section, slug))
+
+
+def _page_number(dice: Dice, section: str, slug: str) -> int:
+    return 1000 + dice.number(9_000_000, "page", section, slug)
+
+
+def _invented(dice: Dice, path: str) -> bool:
+    """Did one of our pages link here? The number in the address follows from the rest
+    of it and this attack's dice, so nothing has to be remembered."""
+    found = _LINKED[dice.number(len(_LINKS), "link")].fullmatch(path)
+    return found is not None and int(found["number"]) == _page_number(dice, found["section"], found["slug"])
 
 
 def _label(link: str, dice: Dice) -> str:

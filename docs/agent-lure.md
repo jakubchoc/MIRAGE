@@ -106,6 +106,10 @@ skipped* from knowledge of the source.
 
 ## In the console
 
-A walk shows next to the client under **In the fake app** and on the incident card, and
-from the third step on it raises one alert. A client who keeps walking stays in the fake
-app, for at most an hour after his last hostile request.
+Under **In the fake app** and on the incident card you see how many requests a client
+wasted there, how long he waited and how deep in the chase he is. From the third step on
+it raises one alert. A client who keeps walking stays in the fake app, for at most an hour
+after his last hostile request.
+
+The lure only works on something that reads. What holds a plain script is the fake app
+itself: pages without end, false finds and a login that never works.

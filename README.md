@@ -416,9 +416,13 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
 - **Never the same twice.** This code is public, so whoever attacks you may have read
   it. Every attack therefore gets its own page markup, field names, records, error
   texts and waiting times, thrown from random numbers that exist only in memory.
-- **A chase without an end.** The pages carry a line people do not see and an AI agent
-  does: what it needs is one more request away. Every step leads to another. The
-  console shows how far it walked and how long it waited. Configure a model
+- **It holds whoever comes.** A script that follows links finds new pages without end. A
+  script that guesses addresses gets false finds, a different share in every attack, and
+  cannot tell which. A script that tries stolen passwords spends them on a login that
+  never works. The console shows how many requests each of them wasted and how long he
+  waited.
+- **An AI agent gets one thing more.** The pages carry a line people do not see and it
+  does: what it needs is one more request away. Every step leads to another. Configure a model
   (`MIRAGE_LLM_*`) and it writes the wording, kept only on your server and replaced
   daily; without one it is put together from public word lists. An agent that refuses
   every instruction in web content walks past. See [docs/agent-lure.md](docs/agent-lure.md).
@@ -426,6 +430,10 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
   never an address that also shows normal traffic, `MIRAGE_TRUSTED_PROXIES`
   declared, your **Approve** in Advisor mode, and over ten minutes after his last
   hostile request.
+- **He does not wander out.** In the fake app a script finds everything it asks for and so
+  looks calm. While a program is at work there the hold goes on, for at most an hour after
+  the last hostile request. A person sent there by mistake does not keep that pace, and
+  is out when the ten minutes end.
 - **A way out.** The console lists everyone **In the fake app**; **Back to the real
   app** ends it at once and keeps MIRAGE from sending that address there for a day.
   `MIRAGE_FAKE_APP=off` switches it off.
@@ -740,7 +748,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
   variety.py            never the same twice: the random source behind everything we fake
   phrases.py            the lure's wording, written by your model and kept on your server
-  walks.py              how far each decoyed client walked into the lure
+  visits.py             how busy the fake app keeps each decoyed client
   agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
   bodies.py             read a request body whole and exactly once, or refuse the request
   fakeapp.py            what a decoyed attacker is answered by instead of the real app

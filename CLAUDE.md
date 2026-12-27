@@ -35,6 +35,12 @@ project, not a detail of style. Do not "simplify" it away.
 - **Say it honestly:** an agent that refuses every instruction in any content walks
   past. That cannot be prevented; being recognised can.
 
+## Every attacker, not only an AI
+MIRAGE defends against whoever attacks: a script, a scanner, an AI agent, a person. The
+agent lure is one tool for one kind of them. When you add or change a defence, ask what a
+plain script meets, because most attackers are plain scripts and they do not read. Do not
+describe the project, a feature or a console text as being about AI attackers only.
+
 ## Current phase
 De-risk done (`experiments/layer0/`, Gates 0-9): the behavioral fingerprint is
 stable and separable, the unlabeled pipeline works, and it survives a real
