@@ -37,6 +37,8 @@ services:
     environment:
       <<: *llm-env
       MIRAGE_WATERMARK_TTL_DAYS: "${MIRAGE_WATERMARK_TTL_DAYS:-90}"
+      # "off": never answer an attacker from the fake app; he is only slowed.
+      MIRAGE_FAKE_APP: "${MIRAGE_FAKE_APP:-}"
       MIRAGE_MAX_BODY_MB: "${MIRAGE_MAX_BODY_MB:-}"
       # Who may set CF-Connecting-IP. Unset: the edge slows nobody (see DEPLOY.md).
       MIRAGE_TRUSTED_PROXIES: "${MIRAGE_TRUSTED_PROXIES:-}"

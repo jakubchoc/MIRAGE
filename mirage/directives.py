@@ -9,6 +9,8 @@ and under docker-compose the same volume, that already holds the secret key).
 A directive is a bounded, expiring instruction:
 
   slow_client           hold this client's requests (an address);
+  decoy_client          answer this client from the fake app (mirage.fakeapp), never
+                        from the real one;
   block_path            answer this exact path with 503, for everyone;
   block_subtree         the same for a path and everything beneath it;
   block_client_path     answer this exact path with 503 for ONE client address —
@@ -70,19 +72,23 @@ ENFORCER_FRESH_SECONDS = 30.0
 # word to take for a client's address can close a path but must not slow a client.
 CAN_SLOW = "slow"
 CAN_BLOCK = "block"
+CAN_DECOY = "decoy"                 # answer a client from the fake app
 CAN_BLOCK_CLIENT = "block_client"   # close a path to one client: needs the client's address, like slowing
 
 # The mark the edge puts on a logged request it acted on (never taken from the
-# request itself). HOLD_MARKS are the ones that distort a client's apparent pace.
+# request itself). HOLD_MARKS are the ones that distort how a client appears: his
+# pace, or — once we answer him ourselves — what he finds.
 MARK_SLOW = "slow"          # held before it reached the app
 MARK_REFUSED = "refused"    # refused: the client already had its share held
 MARK_BLOCKED = "blocked"    # the path was closed
-HOLD_MARKS = frozenset({MARK_SLOW, MARK_REFUSED})
+MARK_DECOY = "decoy"        # answered by the fake app
+HOLD_MARKS = frozenset({MARK_SLOW, MARK_REFUSED, MARK_DECOY})
 MARKS = HOLD_MARKS | {MARK_BLOCKED}
 
 
 class Kind(Enum):
     SLOW_CLIENT = "slow_client"
+    DECOY_CLIENT = "decoy_client"
     BLOCK_PATH = "block_path"
     BLOCK_SUBTREE = "block_subtree"
     BLOCK_CLIENT_PATH = "block_client_path"
@@ -100,9 +106,9 @@ _CLIENT_BLOCK_VALUES = tuple(kind.value for kind in CLIENT_BLOCK_KINDS)
 class Directive:
     id: str
     kind: Kind
-    target: str         # SLOW_CLIENT: the client address; BLOCK_*: the canonical path;
+    target: str         # SLOW_CLIENT, DECOY_CLIENT: the client address; BLOCK_*: the canonical path;
                         # BLOCK_CLIENT_*: "<address> <canonical path>" (see client_target)
-    value: float        # SLOW_CLIENT: seconds each request is held; BLOCK_*: 0
+    value: float        # SLOW_CLIENT: seconds each request is held; others: 0
     issued_at: float    # wall clock — the two processes share no monotonic clock
     expires_at: float
     reason: str = ""
@@ -160,6 +166,13 @@ def _checked(kind: Kind, target: str, value: float) -> tuple[str, float]:
         if not 0 < value <= MAX_DELAY_SECONDS:
             raise ValueError(f"delay must be within (0, {MAX_DELAY_SECONDS:.0f}] seconds")
         return client, float(value)
+    if kind is Kind.DECOY_CLIENT:
+        client = normalize_client(target)
+        if client is None:
+            raise ValueError("a decoy directive targets a client address")
+        if value != 0:
+            raise ValueError("a decoy directive carries no value")
+        return client, 0.0
     if kind in BLOCK_KINDS:
         if value != 0:
             raise ValueError("a closure carries no value")
@@ -361,7 +374,7 @@ class DirectiveStore:
 
 
 def _target(kind: Kind, target: str) -> str:
-    if kind is Kind.SLOW_CLIENT:
+    if kind in (Kind.SLOW_CLIENT, Kind.DECOY_CLIENT):
         client = normalize_client(target)
         if client is None:
             raise ValueError("not a client address")
@@ -415,13 +428,16 @@ class DirectiveFeed:
     `slows` says whether this edge may act against a client address at all — to
     slow one, or to close a path to one. An edge that may not still closes paths
     for everyone: that is the same for every client, so it does not depend on
-    knowing who the client is."""
+    knowing who the client is. `decoys` says whether it has a fake app to send a
+    client to; that needs a known address as well."""
 
     def __init__(self, store: DirectiveStore, clock: Callable[[], float] = time.time,
-                 slows: bool = True):
+                 slows: bool = True, decoys: bool = False):
         self._store = store
         self._clock = clock
         self._slows = slows
+        self._decoys = decoys and slows
+        self._decoyed: dict[str, float] = {}      # address -> expires_at
         self._slow: dict[str, tuple[float, float]] = {}
         self._exact: dict[str, float] = {}
         self._subtrees: dict[str, float] = {}
@@ -433,11 +449,16 @@ class DirectiveFeed:
     def slows(self) -> bool:
         return self._slows
 
+    @property
+    def decoys(self) -> bool:
+        return self._decoys
+
     def refresh(self) -> None:
         try:
             now = self._clock()
             if now - self._last_beat >= _BEAT_SECONDS:
-                self._store.beat(*((CAN_BLOCK, CAN_SLOW, CAN_BLOCK_CLIENT) if self._slows else (CAN_BLOCK,)))
+                self._store.beat(CAN_BLOCK, *((CAN_SLOW, CAN_BLOCK_CLIENT) if self._slows else ()),
+                                 *((CAN_DECOY,) if self._decoys else ()))
                 self._last_beat = now
             directives = self._store.active()
         except sqlite3.Error:
@@ -446,6 +467,8 @@ class DirectiveFeed:
         self._slow = {directive.target: (directive.value, directive.expires_at)
                       for directive in directives
                       if directive.kind is Kind.SLOW_CLIENT and self._slows}
+        self._decoyed = {directive.target: directive.expires_at for directive in directives
+                         if directive.kind is Kind.DECOY_CLIENT and self._decoys}
         self._exact = {directive.target: directive.expires_at
                        for directive in directives if directive.kind is Kind.BLOCK_PATH}
         self._subtrees = {directive.target: directive.expires_at
@@ -470,6 +493,13 @@ class DirectiveFeed:
             return 0.0
         delay, expires_at = entry
         return delay if expires_at > self._clock() else 0.0
+
+    def decoyed(self, client: str) -> bool:
+        """Is this client to be answered by the fake app?"""
+        decoyed = self._decoyed
+        if not decoyed:
+            return False
+        return decoyed.get(normalize_client(client) or "", 0.0) > self._clock()
 
     def closing(self) -> bool:
         """Is anything closed at all? Lets a request skip reading its path closely."""

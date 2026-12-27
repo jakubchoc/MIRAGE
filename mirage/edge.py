@@ -40,7 +40,8 @@ from .agents.capture import ResponseCapture, ResponseOrigin
 from .answers import Answer, observe, said
 from .bodies import DEFAULT_MAX_BODY_MB, BadBody, read_body
 from .detector import classify
-from .directives import MARK_BLOCKED, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
+from .directives import MARK_BLOCKED, MARK_DECOY, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
+from .fakeapp import FakeApp
 from .fingerprint import Request
 from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
@@ -73,6 +74,10 @@ _SESSION_HISTORY = 200
 
 # A re-identified attacker is served a bland, normal-looking body; the catch is
 # recorded server-side and never shown to him.
+# Headers by which an app gives away what it runs on. The fake app repeats the real
+# one's, so that they do not vanish the moment a client is decoyed.
+_APP_SIGNATURE = ("server", "x-powered-by")
+
 _NEUTRAL_BODY = b'{"status":"ok"}'
 
 # Headers that must not be copied verbatim between the two connections, plus the
@@ -160,6 +165,11 @@ class Edge:
     # A feed that slows clients needs the declaration above; closing a path does
     # not — a closure is the same for every client.
     directive_feed: DirectiveFeed | None = field(default=None, repr=False)
+    # What a decoyed client is answered by. None: this edge decoys nobody.
+    fake_app: FakeApp | None = field(default=None, repr=False)
+    # Told when a mark comes back from another session than the one it was given to.
+    on_link: Callable[[Link, dict], None] | None = field(default=None, repr=False)
+    _signature: tuple[tuple[str, str], ...] = field(init=False, default=(), repr=False)
     sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
     timer: Callable[[], float] = field(default=time.monotonic, repr=False, compare=False)
     _slowed: dict[str, int] = field(init=False, default_factory=dict, repr=False)
@@ -170,6 +180,8 @@ class Edge:
         if (self.directive_feed is not None and self.directive_feed.slows
                 and self.trusted_proxies is None):
             raise ValueError("declare trusted proxies before enforcing against client addresses")
+        if self.directive_feed is not None and self.directive_feed.decoys and self.fake_app is None:
+            raise ValueError("an edge that decoys clients needs a fake app")
         if type(self.block_routes) is not tuple or len(self.block_routes) > 1024:
             raise ValueError("invalid block routes")
         if self.block_routes and type(self.block_store) is not BlockStore:
@@ -294,6 +306,9 @@ class Edge:
             self._log(request, method, caught.status)
             self._capture(caught)
             return caught
+        client = client_address(request)
+        if self.directive_feed is not None and self.directive_feed.decoyed(client):
+            return self._pretend(request, session, client, method, headers)
         started = self.timer()
         response = self._forward(method, request, headers, body)
         # What the app itself sent, before we weave anything in — and nothing when
@@ -308,6 +323,18 @@ class Edge:
         self._log(request, method, response.status, answer)
         self._capture(response)
         return response
+
+    def _pretend(self, request: dict, session: str, client: str, method: str,
+                 headers: dict[str, str]) -> Proxied:
+        """Answer a decoyed client from the fake app. The upstream is not contacted."""
+        with self._seen_lock:
+            served = [seen.path for seen in self._seen.get(session, []) if seen.status == 200]
+        answer = self.fake_app.answer(client, session, method.upper(), request["path"],
+                                      _header(list(headers.items()), "accept"), served)
+        self._log({**request, "enforced": MARK_DECOY}, method, answer.status)
+        described = [("Content-Type", answer.content_type)] if answer.content_type else []
+        return Proxied(answer.status, [*self._signature, *described, *answer.headers, ("Cache-Control", "no-store")],
+                       answer.body, origin=ResponseOrigin.DECOY)
 
     def _capture(self, response: Proxied) -> None:
         # Metadata only, best effort; never expose references to clients or
@@ -362,6 +389,8 @@ class Edge:
             link = self.watermarker.inspect(request, session)
             if link is not None:
                 self.links.append(link)
+                if self.on_link is not None:
+                    self.on_link(link, request)
                 return self._bland()
         return None
 
@@ -377,6 +406,7 @@ class Edge:
                 if rest == "" or rest[0] in "/?#":
                     value = rest if rest.startswith("/") else "/" + rest
             kept.append((name, value))
+        self._signature = tuple((name, value) for name, value in kept if name.lower() in _APP_SIGNATURE)
         return kept
 
     def _forward(self, method: str, request: dict, headers: dict[str, str], body: bytes) -> Proxied:

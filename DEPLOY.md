@@ -71,6 +71,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
 | `MIRAGE_EDGE_BIND` | host interface the edge publishes on | `0.0.0.0` |
 | `MIRAGE_WATERMARK_TTL_DAYS` | days to retain watermark mappings in the edge; `0` disables automatic deletion | `90` |
+| `MIRAGE_FAKE_APP` | `off`: an attacker cleared for DECOY is only slowed, never answered by the fake app | on, once `MIRAGE_TRUSTED_PROXIES` is set |
 | `MIRAGE_MAX_BODY_MB` | the largest request body the edge passes to your app, in megabytes; a larger one is answered `413`. The edge holds a body in memory while it passes it on | `25` |
 | `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |
 | `MIRAGE_LLM_MODEL` | model id at that endpoint | unset |
@@ -209,6 +210,15 @@ Three things keep a hold narrow, and the console names whichever applied:
   Nothing is held for an attack that is already over.
 - **Shared addresses.** If the address also shows normal traffic that is not just
   the lead-in to the attack, it is not held.
+
+**The fake app.** An actor cleared for **decoy** is held by the same rules and
+is also answered by a fake app instead of yours: invented pages, API records, a
+login that lets nobody in, and a forgotten configuration file whose password is a
+mark. The console lists everyone who is there under **In the fake app**, with
+**Back to the real app** — it takes effect within about half a second, and MIRAGE
+does not send that address there again for a day. If a real visitor shares the
+attacker's address and MIRAGE has not seen him yet, he gets the fake app too; that
+button is how you let him out. `MIRAGE_FAKE_APP=off` switches it off for good.
 
 `python -m mirage edge --no-enforce` disables enforcement regardless.
 

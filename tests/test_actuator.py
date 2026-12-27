@@ -59,7 +59,8 @@ class ActuatorCase(unittest.TestCase):
         self.actuator = Actuator(self.store, clock=self.clock)
 
     def held(self) -> dict[str, float]:
-        return {directive.target: directive.value for directive in self.store.active()}
+        return {directive.target: directive.value for directive in self.store.active()
+                if directive.kind is Kind.SLOW_CLIENT}
 
     def state(self, incident: Incident) -> Enforcement | None:
         outcome = self.actuator.outcome(incident)

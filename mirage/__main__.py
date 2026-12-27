@@ -56,6 +56,7 @@ from .agentlure import AgentLure
 from .actuator import Actuator
 from .appmodel import learn
 from .bodies import max_body_bytes_from_env
+from .fakeapp import FakeApp
 from .brain import Analyst, assess
 from .campaign import context_by_actor
 from .approval import Mode as ApprovalMode
@@ -980,19 +981,24 @@ def _edge(args: argparse.Namespace) -> None:
         trusted = trusted_proxies(args.trusted_proxies)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    feed, enforcement = _directive_feed(trusted, args.no_enforce)
+    feed, enforcement = _directive_feed(trusted, args.no_enforce, fake_app=_fake_app_wanted())
     app = learn(read_all(args.learn)) if args.learn else learn([])
     secret = load_or_create()
     watermark_store = LinkageStore()
+    watermarker = Watermarker(app, secret, watermark_store)
     edge = Edge(
         upstream=args.upstream,
-        watermarker=Watermarker(app, secret, watermark_store),
+        watermarker=watermarker,
         agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
         on_request=_request_logger(args.log) if args.log else None,
         capture_resource=args.capture_resource,
         trusted_proxies=trusted,
         directive_feed=feed,
         max_body_bytes=max_body_bytes,
+        fake_app=FakeApp(secret, lambda session: watermarker.plant(session, "fake_config")),
+        on_link=lambda link, request: print(
+            f"MARK REUSED: {client_address(request)} used a {link.slot} mark given to another session",
+            flush=True),
     )
     print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")
@@ -1062,8 +1068,12 @@ def _enforcing(feed: DirectiveFeed | None):
     return following(feed) if feed is not None else contextlib.nullcontext()
 
 
-def _directive_feed(trusted, disabled: bool,
-                    open_store=DirectiveStore) -> tuple[DirectiveFeed | None, list[str]]:
+def _fake_app_wanted() -> bool:
+    return os.environ.get("MIRAGE_FAKE_APP", "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _directive_feed(trusted, disabled: bool, open_store=DirectiveStore,
+                    fake_app: bool = False) -> tuple[DirectiveFeed | None, list[str]]:
     """The edge's read side of the console's decisions, and a line per kind of
     decision saying whether it will act on it — and if not, exactly what is missing.
 
@@ -1084,7 +1094,9 @@ def _directive_feed(trusted, disabled: bool,
         source = ("the connection itself (CF-Connecting-IP is ignored)" if not trusted else
                   "CF-Connecting-IP when sent by " + ", ".join(str(network) for network in trusted))
         lines.append(f"slowing clients — on; client address from {source}")
-    return DirectiveFeed(store, slows=trusted is not None), lines
+        lines.append("fake app — on: an attacker cleared for DECOY is answered by it, not by your app"
+                     if fake_app else "fake app — off (MIRAGE_FAKE_APP)")
+    return DirectiveFeed(store, slows=trusted is not None, decoys=fake_app), lines
 
 
 def _enforce(engine: Engine, actuator: Actuator, interval: float = 2.0) -> None:

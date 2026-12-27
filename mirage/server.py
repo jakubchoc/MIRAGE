@@ -58,6 +58,7 @@ REFRESH_SECONDS = 3
 _EVIDENCE_ROUTE = "/evidence/"
 _APPROVE_ROUTE = "/approve/"
 _DECLINE_ROUTE = "/decline/"
+_RELEASE_ROUTE = "/decoy/release"
 _REOPEN_ROUTE = "/reopen"
 _REOPEN_ALL_ROUTE = "/reopen-all"
 _ACCEPT_ROUTE = "/closures/accept"
@@ -204,6 +205,12 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                 approvals.approve(unquote(path[len(_APPROVE_ROUTE):]))
             elif approvals is not None and path.startswith(_DECLINE_ROUTE):
                 approvals.decline(unquote(path[len(_DECLINE_ROUTE):]))
+            elif actuator is not None and path == _RELEASE_ROUTE:
+                try:
+                    actuator.release(form.get("address", [""])[0])
+                except sqlite3.Error:
+                    self.send_error(503)
+                    return
             elif closures is not None and path in (_REOPEN_ROUTE, _REOPEN_ALL_ROUTE,
                                                    _ACCEPT_ROUTE, _DISMISS_ROUTE):
                 try:
@@ -312,7 +319,8 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                           enforcement=_enforcement(incidents, actuator),
                           csrf_token=token, posture=_posture(approvals, actuator, closures, switch),
                           closed=_closed_paths(closures, incidents),
-                          proposals=_proposals(closures), looks=_looks(holes)).encode("utf-8")
+                          proposals=_proposals(closures), looks=_looks(holes),
+                          decoyed=_decoyed(actuator)).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _models(self) -> None:
@@ -514,6 +522,13 @@ def _posture(approvals: ApprovalLedger | None, actuator: Actuator | None,
                    edge_closing=closing,
                    mode=switch.current.value if switch is not None else None,
                    choices=switch.choices() if switch is not None else ())
+
+
+def _decoyed(actuator: Actuator | None) -> tuple:
+    try:
+        return actuator.decoyed() if actuator is not None else ()
+    except sqlite3.Error:
+        return ()
 
 
 def _enforcement(incidents, actuator: Actuator | None) -> dict | None:
