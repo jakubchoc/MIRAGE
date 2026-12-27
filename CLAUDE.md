@@ -133,7 +133,11 @@ it is never in the request path. `verifier.py` is the false-positive gate — a
 second, skeptical pass that argues the benign case and upholds a flag only when
 no innocent account survives (the defensive mirror of ARTEX's adversarial
 confirm), run out-of-band and optionally on a different model
-(`MIRAGE_VERIFIER_*`), surfaced in the console as a chip + a reasoning step.
+(`MIRAGE_VERIFIER_*`), surfaced in the console as a chip + a reasoning step. It
+fails closed: only an explicit `confirmed` upholds, never a flag the rule would
+not uphold; an unclear answer leaves the flag `unverified`; with no usable answer
+the rule confirms only a payload or a decoy touch (retried after five minutes).
+The model gets numbers and fixed names, never analyst prose or request text.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and

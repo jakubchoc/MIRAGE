@@ -57,8 +57,12 @@ def proof_strength(entry: Entry) -> ProofStrength:
 
     if verification is None:
         review = "not reviewed"
+    elif verification.unverified:
+        review = f"NOT VERIFIED — {verification.note}"
     elif not verification.upheld:
         review = f"FLAGGED AS A POSSIBLE FALSE POSITIVE by {verification.source}"
+    elif verification.note:
+        review = f"upheld — {verification.note}"
     elif verification.source == "heuristic":
         review = "upheld by a deterministic heuristic (no model configured)"
     else:

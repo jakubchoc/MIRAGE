@@ -611,7 +611,7 @@ def _scan(args: argparse.Namespace) -> None:
             continue
         actor = incident.detection.actor
         assessments[actor] = analyst.assess(incident, contexts.get(actor))
-        verdicts[actor] = verifier.review(incident, assessments[actor], contexts.get(actor))
+        verdicts[actor] = verifier.review(incident, contexts.get(actor))
         packages[actor] = evidence.build(incident, secret, assessment=assessments[actor])
     previews = previews_for(responder.app, incidents, from_env())
     with open(args.output, "w", encoding="utf-8") as handle:
@@ -639,7 +639,7 @@ def _report(args: argparse.Namespace) -> None:
             continue
         actor = incident.detection.actor
         assessment = analyst.assess(incident, contexts.get(actor))
-        verification = verifier.review(incident, assessment, contexts.get(actor))
+        verification = verifier.review(incident, contexts.get(actor))
         package = evidence.build(incident, secret, assessment=assessment)
         entries.append(report.Entry(incident, package, assessment, verification))
     with open(args.output, "w", encoding="utf-8") as handle:
@@ -1113,8 +1113,8 @@ def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,
         for incident in incidents:
             if incident.detection.verdict.is_attacker:
                 context = contexts.get(incident.detection.actor)
-                assessment = analyst.assess(incident, context)
-                verifier.review(incident, assessment, context)
+                analyst.assess(incident, context)
+                verifier.review(incident, context)
         time.sleep(interval)
 
 
