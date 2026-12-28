@@ -132,7 +132,7 @@ _LEFTOVER_PATH = re.compile(
 _STOCK_PAGE_WITNESSES = 2
 # So many different leftover paths asked for in vain say "working through a list",
 # whatever else the session does: from the first number a hint, from the second certain.
-_LIST_OF_LEFTOVERS = (3, 15)
+LIST_OF_LEFTOVERS = (3, 15)
 
 
 def _decode(path: str) -> str:
@@ -228,9 +228,8 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
     guessing = f"{not_found:.0%} of requests hit missing paths ({missing}) — blind path guessing"
     # A share can be watered down by asking for ordinary pages in between; a count
     # cannot. Only paths no page links to are counted, so dead links do not add up.
-    leftovers = len({path.lower() for request, path, missed in zip(requests, map(_decode, paths), stock_misses)
-                     if (request.status == 404 or missed) and _LEFTOVER_PATH.search(path)})
-    listed = _ramp(leftovers, *_LIST_OF_LEFTOVERS)
+    leftovers = len(set(missed_leftovers(requests)) - {None})
+    listed = _ramp(leftovers, *LIST_OF_LEFTOVERS)
     if listed > not_found:
         guessing = f"{leftovers} different leftover files (.env, .bak, .sql …) asked for in vain — working through a list"
     return (
@@ -242,6 +241,13 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
         Signal("volume", volume,
                f"{len(requests)} requests over {len(set(paths))} distinct paths — enumeration, not browsing"),
     )
+
+
+def missed_leftovers(requests: list[Request]) -> list[str | None]:
+    """Per request: the leftover file it asked for in vain, or None."""
+    paths = [_decode(request.path).split("?", 1)[0].lower() for request in requests]
+    return [path if (request.status == 404 or missed) and _LEFTOVER_PATH.search(path) else None
+            for request, path, missed in zip(requests, paths, _stock_page_misses(requests))]
 
 
 def _stock_page_misses(requests: list[Request]) -> list[bool]:
