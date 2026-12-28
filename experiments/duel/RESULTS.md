@@ -4,6 +4,8 @@ A live test of MIRAGE against a real autonomous LLM attacker — ARTEX, the red
 sibling — instead of a simulation. ARTEX (brain: Claude Haiku) was pointed at a
 small web app MIRAGE defends, and we recorded what MIRAGE saw.
 
+For a comparison with and without MIRAGE see [`duel_benchmark`](../duel_benchmark/README.md).
+
 This is a lab result on a toy target with no real data. Read the honest limits.
 
 ## Setup
