@@ -119,6 +119,27 @@ class SiteTests(unittest.TestCase):
         for path in ("/", "/admin", "/anything"):
             self.assertEqual(self.ask(path, site=(shell,)).body, shell.body)
 
+    def test_someone_who_has_only_seen_errors_still_finds_a_site(self):
+        refused = given("/x.bak", html_page("Nenalezeno", "<p>Adresu /x.bak neznáme.</p>"), status=404)
+        for _ in range(20):
+            self.setUp()
+            waiting, seen = ["/"], set()
+            while len(seen) < 60:
+                path = waiting.pop(0)
+                if path in seen:
+                    continue
+                seen.add(path)
+                answer = self.ask(path, site=(refused,))
+                text = answer.body.decode()
+                self.assertEqual(answer.status, 200, path)
+                self.assertIn("<header><b>Hlína</b>", text)
+                self.assertNotIn("neznáme", text)
+                waiting += re.findall(r'<a href="(/[^"]+)"', text)
+            self.assertIn('type="password"', self.ask("/prihlaseni", site=(refused,)).body.decode())
+            self.assertEqual(self.ask("/s.css", site=(refused,)).status, 200)
+            misses = [self.ask(f"/y{number}.bak", site=(refused,)).status for number in range(30)]
+            self.assertGreater(misses.count(404), 15)
+
     def test_a_copy_in_his_browser_stays_good(self):
         self.assertEqual(self.ask("/other.css", has_copy=True).status, 304)
 

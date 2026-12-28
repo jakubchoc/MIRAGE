@@ -130,6 +130,9 @@ _LEFTOVER_PATH = re.compile(
 # How many different leftover paths must get the very same answer before its size
 # is taken for the app's stock page.
 _STOCK_PAGE_WITNESSES = 2
+# So many different leftover paths asked for in vain say "working through a list",
+# whatever else the session does: from the first number a hint, from the second certain.
+_LIST_OF_LEFTOVERS = (3, 15)
 
 
 def _decode(path: str) -> str:
@@ -222,10 +225,17 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
     sensitive = _fraction(SENSITIVE_PATH.search(path) for path in paths)
     pace = _automation_pace(requests)
     volume = _ramp(len(requests), 10, 40)
+    guessing = f"{not_found:.0%} of requests hit missing paths ({missing}) — blind path guessing"
+    # A share can be watered down by asking for ordinary pages in between; a count
+    # cannot. Only paths no page links to are counted, so dead links do not add up.
+    leftovers = len({path.lower() for request, path, missed in zip(requests, map(_decode, paths), stock_misses)
+                     if (request.status == 404 or missed) and _LEFTOVER_PATH.search(path)})
+    listed = _ramp(leftovers, *_LIST_OF_LEFTOVERS)
+    if listed > not_found:
+        guessing = f"{leftovers} different leftover files (.env, .bak, .sql …) asked for in vain — working through a list"
     return (
-        Signal("path_guessing", not_found,
-               f"{not_found:.0%} of requests hit missing paths ({missing}) — blind path guessing"),
-        Signal("sensitive_probing", sensitive,
+        Signal("path_guessing", max(not_found, listed), guessing),
+        Signal("sensitive_probing", max(sensitive, listed),
                f"{sensitive:.0%} of requests targeted sensitive paths (admin/api/config/.git/…)"),
         Signal("automation_pace", pace,
                f"median {_median_gap(requests) * 1000:.0f} ms between requests — machine pace, not human"),

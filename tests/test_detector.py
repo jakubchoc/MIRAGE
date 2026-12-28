@@ -164,5 +164,36 @@ class StockPageTest(unittest.TestCase):
         self.assertEqual(self.guessing(session(("/%2eenv", STOCK_PAGE), ("/%252egit/config", STOCK_PAGE))), 1.0)
 
 
+class ListOfLeftoversTest(unittest.TestCase):
+    """Ordinary pages in between must not hide that someone works through a list."""
+
+    def mixed(self, guesses: list[str], pages_between: int) -> list[Request]:
+        requests, at = [], 0.0
+        for guess in guesses:
+            for path, status in ((guess, 404), *((f"/page/{number}", 200) for number in range(pages_between))):
+                requests.append(Request(path, status, at))
+                at += 0.1
+        return requests
+
+    def test_it_cannot_be_watered_down(self):
+        guesses = [f"/{word}{ending}" for word in ("site", "users", "db", "old", "www") for ending in (".bak", ".sql", ".old", ".zip")]
+        for between in (0, 1, 5, 20):
+            verdict = classify(self.mixed(guesses, between))
+            self.assertGreaterEqual(verdict.score, 0.8, between)
+        self.assertIn("different leftover files", verdict.signals[0].evidence)
+
+    def test_dead_links_do_not_add_up(self):
+        for dead in ([f"/blog/2019/post-{number}" for number in range(60)], [f"/api/users/{number}" for number in range(60)],
+                     [f"/img/{number}.png" for number in range(60)]):
+            self.assertFalse(classify(self.mixed(dead, 5)).is_attacker, dead[0])
+
+    def test_asking_for_one_file_again_and_again_is_not_a_list(self):
+        self.assertFalse(classify(self.mixed(["/site.bak"] * 40, 5)).is_attacker)
+
+    def test_a_file_that_is_there_does_not_count(self):
+        requests = [Request(f"/exports/{number}.sql", 200, number * 5.0) for number in range(40)]
+        self.assertFalse(classify(requests).is_attacker)
+
+
 if __name__ == "__main__":
     unittest.main()
