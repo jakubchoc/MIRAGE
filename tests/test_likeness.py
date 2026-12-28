@@ -150,7 +150,7 @@ class SiteTests(unittest.TestCase):
         odd = (b"", b"<", b"<a href=//x>y</a><h1>", b"<main><h1>a</h1>" + b"<div>" * 3000, b"\xff\xfe<p>x", b"</p></div></html>",
                b"<a href='http://[bad'>x</a><a href=/n/1>one</a>" * 3 + b"<h1>t</h1><p>a b c</p></main>")
         for body in odd:
-            for path in ("/x", "/n/2", "/login", "/"):
+            for path in ("/x", "/n/2", "/login", "/", "/api/n/%C2%B2", "/n/²", "/api/orders/²"):
                 for method in ("GET", "POST", "HEAD"):
                     self.ask(path, method, site=(given("/n/1", body), given("/api/n/1", body, "application/json")))
         deep = b'{"a":' * 500 + b"1" + b"}" * 500

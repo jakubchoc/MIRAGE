@@ -158,7 +158,7 @@ class Likeness:
             if _NUMBER.search(seen_path) and _shape(seen_path) == _shape(path):
                 return self._thrown(document, path, "", _last_number(path), 0), given
         parent, _, last = path.rpartition("/")
-        if last.isdigit():
+        if last.isdecimal():
             example = next(((one, given) for seen_path, document, given in self._records if seen_path == parent
                             for one in _items(document)), None)
             if example is not None:

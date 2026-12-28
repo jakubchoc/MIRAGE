@@ -355,7 +355,7 @@ class FakeApp:
                          {"id": dice.number(90_000, path, "new") + 100,
                           dice.pick(_STATUS, "status"): dice.pick(("ok", "created", "saved", "accepted", "done"), "saved")},
                          dice)
-        if last.isdigit():
+        if last.isdecimal():
             return _json(200, self._record(dice, parent, int(last[:12])), dice)
         first = dice.number(4000, path, "first") + 1
         records = [self._record(dice, path.rstrip("/"), first + index)
