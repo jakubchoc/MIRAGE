@@ -37,6 +37,8 @@ services:
     environment:
       <<: *llm-env
       MIRAGE_WATERMARK_TTL_DAYS: "${MIRAGE_WATERMARK_TTL_DAYS:-90}"
+      # Experimental, off: see "Aliases of real addresses" in docs/watermarking.md.
+      MIRAGE_ALIAS_PATHS: "${MIRAGE_ALIAS_PATHS:-}"
       # "off": never answer an attacker from the fake app; he is only slowed.
       MIRAGE_FAKE_APP: "${MIRAGE_FAKE_APP:-}"
       MIRAGE_MAX_BODY_MB: "${MIRAGE_MAX_BODY_MB:-}"

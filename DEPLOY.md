@@ -86,6 +86,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
 | `MIRAGE_EDGE_BIND` | host interface the edge publishes on | `0.0.0.0` |
 | `MIRAGE_WATERMARK_TTL_DAYS` | days to retain watermark mappings in the edge; `0` disables automatic deletion | `90` |
+| `MIRAGE_ALIAS_PATHS` | experimental: paths such as `/api/` under which a flagged client sees real addresses by names of his own, so that he is recognised when he uses them from elsewhere. Read [the reasons not to](docs/watermarking.md#reasons-not-to-use-it) first | unset (off) |
 | `MIRAGE_FAKE_APP` | `off`: an attacker cleared for DECOY is only slowed, never answered by the fake app | on, once `MIRAGE_TRUSTED_PROXIES` is set |
 | `MIRAGE_MAX_BODY_MB` | the largest request body the edge passes to your app, in megabytes; a larger one is answered `413`. The edge holds a body in memory while it passes it on | `25` |
 | `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |

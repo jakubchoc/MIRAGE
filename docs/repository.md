@@ -26,6 +26,7 @@ mirage/                 the package
   tripwire.py           catch a touch on a decoy — the zero-false-positive signal
   memory.py             remember actors across time — recognize the one who returns (SQLite)
   watermark.py          per-session recon watermark — link a later exploit back to its recon
+  aliases.py            real addresses under another name for a flagged client (experimental, off)
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
   variety.py            never the same twice: the random source behind everything we fake
   phrases.py            the lure's wording, written by your model and kept on your server
