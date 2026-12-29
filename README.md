@@ -436,7 +436,8 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
   declared, your **Approve** in Advisor mode, and over ten minutes after his last
   hostile request.
 - **He does not wander out.** In the fake app a script finds everything it asks for and so
-  looks calm. While a program is at work there the hold goes on, for at most an hour after
+  looks calm. He also waits there, so he scores lower; neither lets
+  him out. While a program is at work there the hold goes on, for at most an hour after
   the last hostile request. A person sent there by mistake does not keep that pace, and
   is out when the ten minutes end.
 - **A way out.** The console lists everyone **In the fake app**; **Back to the real
