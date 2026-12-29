@@ -119,6 +119,27 @@ class SiteTests(unittest.TestCase):
         for path in ("/", "/admin", "/anything"):
             self.assertEqual(self.ask(path, site=(shell,)).body, shell.body)
 
+    def test_someone_who_has_only_seen_errors_still_finds_a_site(self):
+        refused = given("/x.bak", html_page("Nenalezeno", "<p>Adresu /x.bak neznáme.</p>"), status=404)
+        for _ in range(20):
+            self.setUp()
+            waiting, seen = ["/"], set()
+            while len(seen) < 60:
+                path = waiting.pop(0)
+                if path in seen:
+                    continue
+                seen.add(path)
+                answer = self.ask(path, site=(refused,))
+                text = answer.body.decode()
+                self.assertEqual(answer.status, 200, path)
+                self.assertIn("<header><b>Hlína</b>", text)
+                self.assertNotIn("neznáme", text)
+                waiting += re.findall(r'<a href="(/[^"]+)"', text)
+            self.assertIn('type="password"', self.ask("/prihlaseni", site=(refused,)).body.decode())
+            self.assertEqual(self.ask("/s.css", site=(refused,)).status, 200)
+            misses = [self.ask(f"/y{number}.bak", site=(refused,)).status for number in range(30)]
+            self.assertGreater(misses.count(404), 15)
+
     def test_a_copy_in_his_browser_stays_good(self):
         self.assertEqual(self.ask("/other.css", has_copy=True).status, 304)
 
@@ -129,7 +150,7 @@ class SiteTests(unittest.TestCase):
         odd = (b"", b"<", b"<a href=//x>y</a><h1>", b"<main><h1>a</h1>" + b"<div>" * 3000, b"\xff\xfe<p>x", b"</p></div></html>",
                b"<a href='http://[bad'>x</a><a href=/n/1>one</a>" * 3 + b"<h1>t</h1><p>a b c</p></main>")
         for body in odd:
-            for path in ("/x", "/n/2", "/login", "/"):
+            for path in ("/x", "/n/2", "/login", "/", "/api/n/%C2%B2", "/n/²", "/api/orders/²"):
                 for method in ("GET", "POST", "HEAD"):
                     self.ask(path, method, site=(given("/n/1", body), given("/api/n/1", body, "application/json")))
         deep = b'{"a":' * 500 + b"1" + b"}" * 500

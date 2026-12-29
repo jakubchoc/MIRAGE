@@ -62,6 +62,8 @@ class Likeness:
         self._pages: list[_Sample] = []
         self.shell: Given | None = None     # the page of an app that builds itself with scripts
         self._records: list[tuple[str, object, Given]] = []
+        self._assets: set[str] = set()                          # styles and scripts his pages asked for
+        self.bare = False       # he has only seen this site say no: its frame is known, no content is
         recent = [one for one in reversed(given) if one.status == 200 and len(one.body) <= _MAX_SAMPLE]
         for one in [one for one in recent if "html" in one.kind][:_MAX_SAMPLES]:
             sample = _Sample(one.path, one.body.decode("utf-8", "replace"), one)
@@ -77,6 +79,8 @@ class Likeness:
                 continue
             self._records.append((one.path, document, one))
             self._learn(document, one.path, 0)
+        if not self._pages and self.shell is None:
+            self._from_refusals(given)
         self._shapes = {}       # /product/{n} -> the link texts seen for addresses of that shape
         for path, text in self._linked.items():
             if _NUMBER.search(path):
@@ -84,6 +88,22 @@ class Likeness:
         self._parents = sorted({path.rpartition("/")[0] for path in self._linked if path != "/"})
         if self._pages:
             self.shell = None
+
+    def _from_refusals(self, given: tuple[Given, ...]) -> None:
+        """A page that says no still shows the header, the menu and the styles."""
+        for one in reversed(given):
+            if one.status != 200 and "html" in one.kind and len(one.body) <= _MAX_SAMPLE:
+                sample = _Sample(one.path, one.body.decode("utf-8", "replace"), one)
+                _Reader(self, sample).run()
+                if self._linked:
+                    self._pages.append(sample)
+                    self.bare = True
+                    self._texts.clear()         # words of an error, not of a page
+                    return
+
+    def asset(self, path: str) -> bool:
+        """Did a page of his ask the browser for this file?"""
+        return path in self._assets
 
     @property
     def pages(self) -> bool:
@@ -138,7 +158,7 @@ class Likeness:
             if _NUMBER.search(seen_path) and _shape(seen_path) == _shape(path):
                 return self._thrown(document, path, "", _last_number(path), 0), given
         parent, _, last = path.rpartition("/")
-        if last.isdigit():
+        if last.isdecimal():
             example = next(((one, given) for seen_path, document, given in self._records if seen_path == parent
                             for one in _items(document)), None)
             if example is not None:
@@ -291,6 +311,8 @@ class _Reader(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
+        if tag in ("link", "script", "img"):
+            self._likeness._assets.add(local_path(self._sample.path, attributes.get("href") or attributes.get("src")) or "")
         if tag == "a":
             self._link = local_path(self._sample.path, attributes.get("href"))
             if self._link is not None:

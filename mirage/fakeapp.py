@@ -209,6 +209,8 @@ class FakeApp:
         if _CONFIG.search(path) and "/.git/" not in path:
             return None
         like = self._likeness(client, dice, given)
+        if like.bare and reading and not api:
+            return self._beyond_refusals(dice, client, session, path, given, like)
         if not reading:
             title = like.title(path) or _title(path)
             if not (_LOGIN.search(path) or like.signs_in(path)):
@@ -239,6 +241,20 @@ class FakeApp:
             page = made[0].encode("utf-8", "replace")
             return self._like(200, self._with_lure(dice, session, page), made[1])
         return self._missing(dice, client, session, path, api, given, like.shell)
+
+    def _beyond_refusals(self, dice: Dice, client: str, session: str, path: str, given: tuple[Given, ...],
+                         like: Likeness) -> FakeAnswer | None:
+        """For a client who has only been told no: the frame of that answer around
+        content made from nothing, so that the site he has not seen yet exists."""
+        if _ASSET.search(path):
+            return self._asset(dice, session, path) if like.asset(path) else self._missing(
+                dice, client, session, path, False, given, None)
+        title = like.title(path)
+        if not (title or path == "/" or _invented(dice, path) or _lucky(dice, path)):
+            return self._missing(dice, client, session, path, False, given, None)
+        content = _form(dice) if like.signs_in(path) or _LOGIN.search(path) else self._rows(dice, path)
+        made = like.dressed(path, title or _title(path), content)
+        return self._like(200, self._with_lure(dice, session, made[0].encode("utf-8", "replace")), made[1]) if made else None
 
     def _likeness(self, client: str, dice: Dice, given: tuple[Given, ...]) -> Likeness:
         with self._lock:
@@ -339,7 +355,7 @@ class FakeApp:
                          {"id": dice.number(90_000, path, "new") + 100,
                           dice.pick(_STATUS, "status"): dice.pick(("ok", "created", "saved", "accepted", "done"), "saved")},
                          dice)
-        if last.isdigit():
+        if last.isdecimal():
             return _json(200, self._record(dice, parent, int(last[:12])), dice)
         first = dice.number(4000, path, "first") + 1
         records = [self._record(dice, path.rstrip("/"), first + index)
@@ -365,6 +381,11 @@ class FakeApp:
         links = [link for link in sorted(known) if link != "/" and not _ASSET.search(link)][:8] or [
             dice.pick(_ENTRANCES, "entrance")]
         nav = "".join(f'<a href="{html.escape(link, quote=True)}">{html.escape(_label(link, dice))}</a> ' for link in links)
+        bar = dice.pick(("nav", "header", "div", "aside"), "bar")
+        return self._page(dice, session, 200, _title(path), f"<{bar}>{nav}</{bar}>{self._rows(dice, path)}")
+
+    def _rows(self, dice: Dice, path: str) -> str:
+        """The content of a listing: invented things, each with a page of its own."""
         names = [f"{dice.pick(_ADJECTIVES, path, index, 1)} {dice.pick(_NOUNS, path, index, 2)}"
                  for index in range(3 + dice.number(7, path, "rows"))]
         names = [f'<a href="{_page_link(dice, path, index, name)}">{name}</a>' for index, name in enumerate(names)]
@@ -378,8 +399,7 @@ class FakeApp:
             rows = "".join(f"<article><h2>{name}</h2></article>" for name in names)
         else:
             rows = f"<p>{', '.join(names)}.</p>"
-        bar = dice.pick(("nav", "header", "div", "aside"), "bar")
-        return self._page(dice, session, 200, _title(path), f"<{bar}>{nav}</{bar}>{rows}")
+        return rows
 
     def _refusal(self, dice: Dice, session: str, status: int, words: tuple[str, ...], api: bool,
                  with_form: bool = False) -> FakeAnswer:

@@ -25,6 +25,7 @@ import statistics
 from urllib.parse import unquote
 
 from .answers import answer_of
+from .detector import LIST_OF_LEFTOVERS, classify, missed_leftovers
 from .directives import mark_of
 from .visits import note_of
 from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, distance, extract_features, standardize
@@ -59,8 +60,11 @@ def cluster(records: list[dict]) -> list[list[Request]]:
     one actor's pieces and keeps distinct actors apart. Over-segmentation is the
     safe failure mode for a defender — it never hides an attacker inside a larger
     group; at worst it raises the same actor as a few separate alerts.
+
+    One kind of piece is put back together: those from one address that work through a
+    list of leftover files (join_lists).
     """
-    return segment(records)
+    return join_lists(segment(records))
 
 
 def segment(
@@ -89,6 +93,34 @@ def segment(
                 profile[name] += (points[index][name] - profile[name]) / filled
     boundaries.append(len(requests))
     return [requests[start:end] for start, end in zip(boundaries, boundaries[1:])]
+
+
+def join_lists(segments: list[list[Request]]) -> list[list[Request]]:
+    """Put together what one address asked for from a list of leftover files.
+
+    A change of pace cuts a session, so someone who rests after every few guesses falls
+    apart into many small sessions, each of them harmless. What they have in common is
+    not a matter of style: all of them ask for files no page links to. Pieces without
+    such a request stay apart, so ordinary visitors behind the same address do too."""
+    pieces: dict[str, list[int]] = {}
+    wanted: dict[str, set[str]] = {}
+    for index, requests in enumerate(segments):
+        sources = {request.src for request in requests}
+        asked = set(missed_leftovers(requests)) - {None}
+        if asked and len(sources) == 1 and (source := next(iter(sources))):
+            pieces.setdefault(source, []).append(index)
+            wanted.setdefault(source, set()).update(asked)
+    joined, taken = {}, set()
+    for source, indexes in pieces.items():
+        if len(indexes) < 2 or len(wanted[source]) <= LIST_OF_LEFTOVERS[0]:
+            continue
+        whole = [request for index in indexes for request in segments[index]]
+        # Behind a shared address the pieces hold other people's requests as well. Then
+        # joining can blur what one piece showed clearly, and they stay as they are.
+        if classify(whole).score > max(classify(segments[index]).score for index in indexes):
+            joined[indexes[0]] = whole
+            taken.update(indexes[1:])
+    return [joined.get(index, requests) for index, requests in enumerate(segments) if index not in taken]
 
 
 def merge_segments(segments: list[list[Request]], radius: float = MERGE_RADIUS) -> list[list[Request]]:
