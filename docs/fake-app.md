@@ -34,7 +34,8 @@ from a fake app (`mirage/fakeapp.py`). Your app no longer hears from him.
 
 - **What he gets:** pages, API records, a login that lets nobody in, and a
   forgotten configuration file whose password is a mark. If that password comes
-  back from another address, the edge recognises it and prints `MARK REUSED`.
+  back from another address, the edge recognises it and the console shows both
+  addresses as probably one attacker.
 - **It looks like your site.** A page he has already seen is given to him again
   unchanged. A page he has not seen is made from the ones he has: your header, menu,
   styles and language, with the content in the middle invented. Records of your API keep
@@ -73,5 +74,4 @@ Honest limits: it is a stage set. What he creates is not there afterwards. Inven
 pages mix texts he has read before, so a person who reads closely, or compares with
 another device, can notice. An app that draws itself with scripts (React, Angular) keeps
 its look, but data it asks for that he has not seen is invented or missing. An innocent visitor behind the same address whom MIRAGE
-has not seen yet gets it too. `MARK REUSED` is printed by the edge and does not yet
-show in the console.
+has not seen yet gets it too.
