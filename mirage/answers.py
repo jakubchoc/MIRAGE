@@ -139,11 +139,12 @@ def said(target: str, headers: Iterable[str] = (), body: bytes = b"") -> tuple[b
 
 
 def observe(headers: Iterable[tuple[str, str]], body: bytes, seconds: float,
-            asked: Iterable[bytes] = ()) -> Answer:
+            asked: Iterable[bytes] = (), size: int | None = None) -> Answer:
     """What to keep of one response the app sent. The body is read here and
     dropped: only its size and the names of what it showed leave this function.
     `asked` is what the client sent (see `said`): a sign whose text is in there
-    too is marked as an echo."""
+    too is marked as an echo. `size` is the length of the whole body when `body` is
+    only its start."""
     content_type = content_encoding = ""
     for name, value in headers:
         lowered = name.lower()
@@ -159,7 +160,8 @@ def observe(headers: Iterable[tuple[str, str]], body: bytes, seconds: float,
         asked = tuple(asked)
         echoed = tuple(name for name, pattern in _PATTERNS
                        if name in signs and any(pattern.search(reading) for reading in asked))
-    return Answer(len(body), round(min(max(seconds, 0.0) * 1000.0, MAX_MS), 1), signs, echoed)
+    return Answer(len(body) if size is None else min(size, MAX_SIZE),
+                  round(min(max(seconds, 0.0) * 1000.0, MAX_MS), 1), signs, echoed)
 
 
 def signs_in(body: bytes) -> tuple[str, ...]:

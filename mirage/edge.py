@@ -19,6 +19,7 @@ of the request path.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -30,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,7 +40,7 @@ from .agentlure import AgentLure
 from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
-from .answers import Answer, observe, said
+from .answers import SCAN_BYTES, Answer, observe, said
 from .bodies import DEFAULT_MAX_BODY_MB, BadBody, read_body
 from .detector import classify
 from .directives import MARK_BLOCKED, MARK_DECOY, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
@@ -48,6 +49,7 @@ from .fingerprint import Request
 from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
 from .seen import Seen
+from .upstream import CONNECT_SECONDS, FAILURES, Rest, Tunnel, ask_for_websocket, open_upstream
 from .variety import Episodes
 from .watermark import Link, WatermarkSet, Watermarker
 from .weave import bland, into_html, into_json, refusal
@@ -58,7 +60,16 @@ DEFAULT_EDGE_PORT = 8080
 ENV_TRUSTED_PROXIES = "MIRAGE_TRUSTED_PROXIES"
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
-_UPSTREAM_TIMEOUT = 15.0
+# An answer longer than this is never held back: only a page that marks are woven into is
+# read whole, and one this long passes without them.
+_WHOLE_BYTES = 2 * 1024 * 1024
+# A page that is still being written after this long is passed on without marks.
+_WHOLE_SECONDS = 5.0
+# An answer without an end that has gone on this long is a stream. A stream is cut when
+# the client is no longer welcome; a page or a download he asked for before may finish.
+_LASTING_SECONDS = 5.0
+# When the length is not known: the latest the request appears in the log.
+_NOTE_SECONDS = 1.0
 
 # After refusing a body we have not read, how much of it we still take in, and for
 # how long, so that the client gets to read our answer (see _hang_up).
@@ -94,32 +105,59 @@ _DROP_RESPONSE_HEADERS = frozenset(
 )
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A reverse proxy hands a redirect to the client; it never follows one.
-
-    Following it would swallow whatever came with the redirect (the session
-    cookie of a login, most of all) and answer the browser from a URL it never
-    asked for — and it would let any redirect the app can be talked into
-    emitting make this edge fetch an address of the attacker's choosing."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_UPSTREAM = urllib.request.build_opener(_NoRedirect)
-
-
-def _open_upstream(request: urllib.request.Request, timeout: float):
-    return _UPSTREAM.open(request, timeout=timeout)
-
-
 @dataclass
 class Proxied:
     status: int
     headers: list[tuple[str, str]]
     body: bytes
     delay_seconds: float = 0.0
+    # The part of the body still to come after `body`. Whoever takes it closes it.
+    rest: Rest | Passing | None = field(default=None, compare=False, repr=False)
+    # A WebSocket the app agreed to, and whether the client may go on using it.
+    tunnel: Tunnel | None = field(default=None, compare=False, repr=False)
+    welcome: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
     origin: ResponseOrigin | None = field(default=None, compare=False, repr=False)
+
+
+class Passing:
+    """An answer on its way through. It is noted once, as early as enough is known, and
+    at the latest when it ends, however it ends."""
+
+    def __init__(self, response: Proxied, note: Callable[[bytes, int], None], whole: Callable[[bytes], None],
+                 welcome: Callable[[], bool], keep: int, timer: Callable[[], float]):
+        self.length = response.rest.length
+        self._rest, self._start = response.rest, response.body
+        self._note, self._whole, self._welcome, self._keep, self._timer = note, whole, welcome, keep, timer
+        self._noted = False
+        total = None if self.length is None else len(self._start) + self.length
+        if total is not None or _is_event_stream(response.headers):
+            self._settle(self._start, total or 0)
+
+    def __iter__(self) -> Iterator[bytes]:
+        began, size, kept = self._timer(), len(self._start), bytearray(self._start)
+        try:
+            for piece in self._rest:
+                size += len(piece)
+                if len(kept) < max(self._keep, SCAN_BYTES):
+                    kept += piece
+                if size >= SCAN_BYTES or self._timer() - began >= _NOTE_SECONDS:
+                    self._settle(kept, size)
+                if self.length is None and self._timer() - began >= _LASTING_SECONDS and not self._welcome():
+                    raise ConnectionAbortedError("the client is no longer welcome")
+                yield piece
+            if size == len(kept) and size <= self._keep:
+                self._whole(bytes(kept))
+        finally:
+            self._settle(kept, size)
+
+    def _settle(self, seen: bytes | bytearray, size: int) -> None:
+        if not self._noted:
+            self._noted = True
+            self._note(bytes(seen[:SCAN_BYTES]), size)
+
+    def close(self) -> None:
+        self._settle(self._start, len(self._start))
+        self._rest.close()
 
 
 @dataclass
@@ -321,23 +359,51 @@ class Edge:
         if decoyed:
             return self._pretend(request, session, client, method, headers)
         started = self.timer()
-        response = self._forward(method, request, headers, body)
+        if _wants_websocket(method, headers):
+            response = self._open_websocket(request, headers, client)
+        else:
+            response = self._forward(method, request, headers, body)
         # What the app itself sent, before we weave anything in — and nothing when
         # the app did not answer at all (our own 502).
-        answer = (None if response.origin is ResponseOrigin.PROXY_ERROR
-                  else observe(response.headers, response.body, self.timer() - started,
-                               said(f'{request.get("path", "")}?{request.get("query", "")}',
-                                    headers.values(), body)))
-        self._remember(session, request, response.status, answer)
-        if method.upper() != "HEAD":
-            kept = response.headers
+        answered = response.origin is not ResponseOrigin.PROXY_ERROR
+        kept = response.headers
+        may_keep = answered and self._may_keep(kept)
+
+        def note(start: bytes, size: int) -> None:
+            asked = said(f'{request.get("path", "")}?{request.get("query", "")}', headers.values(), body)
+            answer = observe(kept, start, self.timer() - started, asked, size) if answered else None
+            self._remember(session, request, response.status, answer)
+            self._log(request, method, response.status, answer)
+
+        def whole(content: bytes) -> None:
+            # As he got it, with whatever we wove into it, but with the app's own headers.
+            if may_keep:
+                self._given.note(client, request, method.upper(), response.status, kept, content)
+
+        if response.rest is not None:
+            # Nothing is woven into an answer that is passed on as it comes.
+            response.rest = Passing(response, note, whole, lambda: self._welcome(client, request["path"]),
+                                    _WHOLE_BYTES if may_keep else 0, self.timer)
+            self._capture(response)
+            return response
+        note(response.body, len(response.body))
+        if method.upper() != "HEAD" and response.tunnel is None:
             response = self._maybe_inject(response, session)
-            if answer is not None and self._may_keep(kept):
-                # As he got it, with whatever we wove into it, but with the app's own headers.
-                self._given.note(client, request, method.upper(), response.status, kept, response.body)
-        self._log(request, method, response.status, answer)
+            whole(response.body)
         self._capture(response)
         return response
+
+    def _welcome(self, client: str, path: str) -> bool:
+        """May an open stream or WebSocket go on? A decision against this client or
+        this path must not wait until he hangs up by himself."""
+        return not self._refused(client, path) and not (
+            self.directive_feed is not None and self.directive_feed.decoyed(client))
+
+    def _welcome_to_talk(self, client: str, path: str) -> bool:
+        """The same for a WebSocket, where he can also send: slowing each request would
+        mean nothing to someone who needs no more of them."""
+        return self._welcome(client, path) and not (
+            self.directive_feed is not None and self.directive_feed.slow_seconds(client))
 
     def _may_keep(self, headers: list[tuple[str, str]]) -> bool:
         return (self.directive_feed is not None and self.directive_feed.decoys
@@ -398,7 +464,7 @@ class Edge:
         return None
 
     def _remember(self, session: str, request: dict, status: int, answer: Answer | None = None) -> None:
-        full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
+        full_path = _full_path(request)
         with self._seen_lock:
             history = self._seen.setdefault(session, [])
             self._seen.move_to_end(session)
@@ -408,14 +474,14 @@ class Edge:
             while len(self._seen) > _MAX_SESSIONS:
                 self._seen.popitem(last=False)
 
-    def _bait(self, session: str) -> bool:
+    def _bait(self, session: str, latest: Request | None = None) -> bool:
         if self.should_bait is not None:
             return self.should_bait(session)
         if not self.bait_when_hostile:
             return True
         with self._seen_lock:
             history = list(self._seen.get(session, []))
-        return classify(history).is_attacker
+        return classify([*history, latest] if latest is not None else history).is_attacker
 
     def _inspect(self, request: dict, session: str) -> Proxied | None:
         if self.agentbait is not None:
@@ -457,39 +523,85 @@ class Edge:
         return kept
 
     def _forward(self, method: str, request: dict, headers: dict[str, str], body: bytes) -> Proxied:
-        url = self.upstream.rstrip("/") + request["path"]
-        if request.get("query"):
-            url += "?" + request["query"]
-        connection_headers = _connection_header_names(headers.items())
-        forwarded = {name: value for name, value in headers.items()
-                     if name.lower() not in _DROP_REQUEST_HEADERS
-                     and name.lower() not in connection_headers}
-        forwarded["Accept-Encoding"] = "identity"  # we rewrite the body, so never let it arrive compressed
-        proxy_request = urllib.request.Request(url, data=body or None, method=method, headers=forwarded)
+        proxy_request = urllib.request.Request(self._address(request), data=body or None, method=method,
+                                               headers=_forwarded_headers(headers))
         try:
-            with _open_upstream(proxy_request, _UPSTREAM_TIMEOUT) as response:
-                return Proxied(response.status, self._response_headers(response.getheaders()), response.read(),
-                               origin=self._forward_origin(response, proxy_request.full_url))
-        except urllib.error.HTTPError as error:
-            # Every status the opener does not treat as success arrives here —
-            # 4xx, 5xx, and each redirect, which is passed on as it came.
-            return Proxied(error.code, self._response_headers(error.headers.items()), error.read(),
-                           origin=self._forward_origin(error, proxy_request.full_url))
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway",
-                           origin=ResponseOrigin.PROXY_ERROR)
+            try:
+                response = open_upstream(proxy_request, CONNECT_SECONDS)
+            except urllib.error.HTTPError as error:
+                # Every status the opener does not treat as success arrives here —
+                # 4xx, 5xx, and each redirect, which is passed on as it came.
+                response = error.fp
+            return self._receive(response, request, proxy_request.full_url)
+        except (urllib.error.URLError, *FAILURES):
+            return _no_answer()
+
+    def _open_websocket(self, request: dict, headers: dict[str, str], client: str) -> Proxied:
+        forwarded = {**_forwarded_headers(headers), "Connection": "Upgrade", "Upgrade": "websocket"}
+        try:
+            response, tunnel = ask_for_websocket(self._address(request), forwarded)
+            if tunnel is None:
+                return self._receive(response, request, self._address(request))
+        except FAILURES:
+            return _no_answer()
+        agreed = [*self._response_headers(response.getheaders()), ("Upgrade", "websocket"), ("Connection", "Upgrade")]
+        return Proxied(101, agreed, b"", tunnel=tunnel,
+                       welcome=lambda: self._welcome_to_talk(client, request["path"]))
+
+    def _address(self, request: dict) -> str:
+        return self.upstream.rstrip("/") + request["path"] + (f'?{request["query"]}' if request.get("query") else "")
+
+    def _receive(self, response, request: dict, url: str) -> Proxied:
+        """The app's answer: whole if it is short or if something may be woven into it,
+        else what has come of it so far and the rest."""
+        try:
+            headers = self._response_headers(response.getheaders())
+            origin = self._forward_origin(response, url)
+            answer = Proxied(response.status, headers, b"", origin=origin)
+            length = response.length        # None: the app does not say
+            if length is not None and length <= SCAN_BYTES:
+                answer.body = response.read()
+            elif (length is None or length <= _WHOLE_BYTES) and self._may_weave(answer, request):
+                answer.body, ended = self._read_page(response)
+                if not ended:
+                    answer.rest = Rest(response, None if length is None else length - len(answer.body))
+            else:
+                # Long: its start is enough to tell what it is. Of unknown length: do not
+                # wait for any of it.
+                answer.body = b"" if length is None else response.read(SCAN_BYTES)
+                answer.rest = Rest(response, None if length is None else length - len(answer.body))
+        except BaseException:
+            response.close()
+            raise
+        if answer.rest is None:
+            response.close()
+        return answer
+
+    def _read_page(self, response) -> tuple[bytes, bool]:
+        """(what came, was that all) — gives up on a page that is too long or too slow."""
+        page, began = bytearray(), self.timer()
+        while len(page) <= _WHOLE_BYTES and self.timer() - began < _WHOLE_SECONDS:
+            piece = response.read1(SCAN_BYTES)
+            if not piece:
+                if response.length:
+                    raise http.client.IncompleteRead(bytes(page), response.length)
+                return bytes(page), True
+            page += piece
+        return bytes(page), False
+
+    def _may_weave(self, response: Proxied, request: dict) -> bool:
+        """Would _maybe_inject change this answer, once this request counts as well?"""
+        if self.agentbait is None and self.watermarker is None or not _weavable(response):
+            return False
+        return self._bait(_session_key(request), Request(_full_path(request), response.status, request.get("ts", 0.0)))
 
     def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
-        if (response.status < 200 or response.status in (204, 205, 304)
-                or response.status >= 400 or not self._bait(session)):
+        if not _weavable(response) or not self._bait(session):
             return response
-        content_type = _header(response.headers, "content-type").lower()
-        if "text/html" in content_type:
+        if "text/html" in _header(response.headers, "content-type").lower():
             body = self._inject_html(response.body, session)
-        elif _is_json_content_type(content_type):
-            body = self._inject_json(response.body, session)
         else:
-            return response
+            body = self._inject_json(response.body, session)
         if body == response.body:
             return response
         # Body-dependent validators and digests no longer describe the rewritten response.
@@ -540,6 +652,38 @@ class Edge:
             return
         self.on_request({**request, "method": method, "status": status,
                          **({"answer": answer} if answer is not None else {})})
+
+
+def _full_path(request: dict) -> str:
+    return request["path"] + (f"?{request['query']}" if request.get("query") else "")
+
+
+def _no_answer() -> Proxied:
+    return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway", origin=ResponseOrigin.PROXY_ERROR)
+
+
+def _forwarded_headers(headers: dict[str, str]) -> dict[str, str]:
+    connection_headers = _connection_header_names(headers.items())
+    return {**{name: value for name, value in headers.items()
+               if name.lower() not in _DROP_REQUEST_HEADERS and name.lower() not in connection_headers},
+            "Accept-Encoding": "identity"}      # we may rewrite the body, so never let it arrive compressed
+
+
+def _wants_websocket(method: str, headers: dict[str, str]) -> bool:
+    return (method.upper() == "GET" and _header(list(headers.items()), "upgrade").strip().lower() == "websocket"
+            and "upgrade" in _connection_header_names(headers.items()))
+
+
+def _is_event_stream(headers: list[tuple[str, str]]) -> bool:
+    return _header(headers, "content-type").lower().startswith("text/event-stream")
+
+
+def _weavable(response: Proxied) -> bool:
+    """A page or a JSON answer that is complete in itself; a 206 is a piece of one."""
+    if not 200 <= response.status < 400 or response.status in (204, 205, 206, 304):
+        return False
+    content_type = _header(response.headers, "content-type").lower()
+    return "text/html" in content_type or _is_json_content_type(content_type)
 
 
 def _session_key(request: dict) -> str:
@@ -634,6 +778,9 @@ def serve_edge(edge: Edge, host: str = DEFAULT_EDGE_HOST, port: int = DEFAULT_ED
 def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Head and body go out separately; without this the body waits for the client to
+        # confirm the head, some 40 ms on every page.
+        disable_nagle_algorithm = True
 
         def do_GET(self) -> None:
             self._serve("GET")
@@ -668,6 +815,12 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
         def _answer(self, method: str, response: Proxied) -> None:
             if response.delay_seconds:
                 time.sleep(response.delay_seconds)
+            if response.tunnel is not None:
+                self._tunnel(response)
+                return
+            if response.rest is not None:
+                self._pass_on(response)
+                return
             bodyless = method == "HEAD" or response.status < 200 or response.status in (204, 205, 304)
             payload = b"" if bodyless else response.body
             self.send_response(response.status)
@@ -680,6 +833,62 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             if payload:
                 self.wfile.write(payload)
+
+        def _pass_on(self, response: Proxied) -> None:
+            """Send an answer on while it is still arriving."""
+            length = response.rest.length
+            chunked = length is None and self.request_version == "HTTP/1.1"
+            pieces = iter(response.rest)
+            try:
+                self.send_response(response.status)
+                for name, value in response.headers:
+                    self.send_header(name, value)
+                if length is not None:
+                    self.send_header("Content-Length", str(len(response.body) + length))
+                elif chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
+                else:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                if response.body:
+                    self._write(response.body, chunked)
+                for piece in pieces:
+                    self._write(piece, chunked)
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                elif length is None:
+                    self.close_connection = True
+            except FAILURES:
+                # Cut off in the middle: the client must see that, not take it for the end.
+                self.close_connection = True
+            finally:
+                pieces.close()
+                response.rest.close()
+
+        def _write(self, piece: bytes, chunked: bool) -> None:
+            self.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece) if chunked else piece)
+
+        def _tunnel(self, response: Proxied) -> None:
+            self.close_connection = True
+            try:
+                self.send_response_only(101)
+                for name, value in response.headers:
+                    self.send_header(name, value)
+                self.end_headers()
+                response.tunnel.join(self.connection, self._early(), response.welcome)
+            except OSError:
+                pass    # the client is already gone
+            finally:
+                response.tunnel.close()
+
+        def _early(self) -> bytes:
+            """What the client sent behind his request, already read into our buffer."""
+            self.connection.setblocking(False)
+            try:
+                waiting = self.rfile.peek()
+                return self.rfile.read(len(waiting)) if waiting else b""
+            finally:
+                self.connection.setblocking(True)
 
         def _hang_up(self) -> None:
             """End a connection on which we no longer know where a request starts.

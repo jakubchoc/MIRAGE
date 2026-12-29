@@ -54,8 +54,23 @@ What the edge passes through, and what it does not:
   included. The edge never follows one itself — so a redirect your app can be
   talked into emitting cannot make the edge fetch some other address. A redirect
   your app addresses to its own internal URL is made relative.
-- Responses are read whole before they are sent on. WebSockets, server-sent
-  events and other long-lived streams do not pass; route those around the edge.
+- Downloads, server-sent events and other long answers are passed on as they
+  arrive, so a large file costs the edge no memory. Only an answer of up to 64 KB,
+  and a page or JSON answer (up to 2 MB, about 5 seconds) for a client who already
+  looks like an attacker, is read whole first. A longer page reaches him without marks.
+- WebSockets pass through. The edge logs who opened one and when, but **does not
+  read the messages**: an attack sent inside a WebSocket is not seen.
+- A WebSocket is closed within about a second when its client is slowed or moved to the
+  fake app, or its path is closed. A stream is cut with its next piece of data
+  when the client is moved or the path is closed.
+- A stream or WebSocket keeps one thread of the edge busy while it is open. A
+  stream on which your app sends nothing for 10 minutes is ended; a WebSocket is not.
+- Your app sees its own address in `Host`, not the public one. An app that
+  compares a WebSocket's `Origin` with `Host` will refuse it: put your public
+  address on the app's list of allowed origins.
+- Not supported: request bodies are still read whole (up to `MIRAGE_MAX_BODY_MB`),
+  so streaming uploads and two-way gRPC do not work, and neither do WebSockets
+  over HTTP/2 between nginx and the edge.
 - Of each response the edge notes its size, how long the app took and the names
   of tell-tale patterns in it (a database error, a stack trace, …) in the request
   log. It never stores a response body, in the log or anywhere else.
@@ -156,6 +171,22 @@ Three rules make this safe:
    127.0.0.1`) or a private interface. Anyone who can connect to the edge from a
    trusted address can claim any client address.
 3. **The app accepts connections from the edge alone.**
+
+**WebSockets and server-sent events.** nginx passes neither on by default. For the
+paths that use them, add a location of their own with the same headers:
+
+```nginx
+    location /socket.io/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header CF-Connecting-IP $remote_addr;    # needed here too
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;                               # events at once, not in batches
+        proxy_read_timeout 1h;                             # nginx hangs up after 60 s of silence
+    }
+```
 
 **Uploads.** Two limits apply, and the smaller one wins: nginx's own
 `client_max_body_size` (1 MB unless you set it) and the edge's `MIRAGE_MAX_BODY_MB`
