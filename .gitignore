@@ -26,3 +26,6 @@ Thumbs.db
 .idea/
 .vscode/
 experiments/agent-lure/*.db
+
+# Raw results of experiments/duel_benchmark: full of requests; commit only a chosen RESULTS.md
+duel-results/
