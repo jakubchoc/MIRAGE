@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import approval, evidence, report
+from . import demo
 from .agentbait import AgentBait
 from .agentlure import AgentLure
 from .actuator import Actuator
@@ -102,6 +103,12 @@ _AGENTLURE_DB = Path.home() / ".mirage" / "agentlure.db"
 def main() -> None:
     parser = argparse.ArgumentParser(prog="mirage", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+
+    demo_cmd = commands.add_parser("demo", help="see it work: a small shop, two scripted attackers, and both sides on one page")
+    demo_cmd.add_argument("--host", default=DEFAULT_HOST)
+    demo_cmd.add_argument("--port", type=int, default=demo.DEFAULT_PORT)
+    demo_cmd.add_argument("--seconds", type=int, default=150, help="how long the attack lasts (default 150)")
+    demo_cmd.add_argument("--once", action="store_true", help="end when the attack is over instead of keeping the page open")
 
     watch = commands.add_parser("watch", help="follow a live log and serve the console")
     watch.add_argument("logfile")
@@ -216,7 +223,9 @@ def main() -> None:
     evidence_cmd.add_argument("--out", default="evidence", help="directory for the signed JSON packages")
 
     args = parser.parse_args()
-    if args.command == "watch":
+    if args.command == "demo":
+        demo.run(args.host, args.port, args.seconds, stay=not args.once)
+    elif args.command == "watch":
         _watch(args)
     elif args.command == "scan":
         _scan(args)

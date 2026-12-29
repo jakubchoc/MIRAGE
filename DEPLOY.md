@@ -245,8 +245,8 @@ whoever made it. Outside Autonomous mode nothing but you closes a path: a reques
 from anything else — MIRAGE itself, when it sees an attacker find a hole, or
 `close --propose` — appears in the console as a proposal with **Close it** and
 **Dismiss**. In Autonomous mode MIRAGE closes such a path by itself only to the
-attacker who found the hole, never for everyone (README, "When an attacker finds
-a hole") and only when a second look — a rule, and with a model configured a
+attacker who found the hole, never for everyone (see
+[closing a path](docs/closing-paths.md)), and only when a second look — a rule, and with a model configured a
 second model that can only veto — fails to explain the finding away; `python -m mirage holes <log> --group-by ip` shows what it finds in a log. A path you reopened is not closed again by an
 agent for a day, and stays listed with **Close again**.
 

@@ -1,0 +1,14 @@
+# See MIRAGE at work without installing anything:
+#
+#   docker compose -f docker-compose.demo.yml up --build
+#
+# then open http://127.0.0.1:8700. One container with a small shop, MIRAGE in front of
+# it, two scripted attackers and a visitor. No model, no key, nothing leaves it.
+
+services:
+  demo:
+    build: .
+    command: ["demo", "--host", "0.0.0.0"]
+    init: true
+    ports:
+      - "127.0.0.1:8700:8700"
