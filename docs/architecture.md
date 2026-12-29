@@ -464,8 +464,9 @@ closed by hand before any attack shows a reason and no finder.
   his finding becomes a proposal rather than a closure.
 - The first seconds of an attack run at full speed: detection, then a hand-over
   of a couple of seconds.
-- Responses are read whole before they are sent on; WebSockets and other
-  long-lived streams do not pass through the edge.
+- Long answers and WebSockets pass through as they arrive (`mirage/upstream.py`).
+  The edge does not read WebSocket messages, so an attack inside one is not seen,
+  and a page over 2 MB is passed on without marks.
 - Slowing works per address, so an attacker spread across many addresses is
   flagged but not held, and an address that also shows normal traffic (a NAT) is
   deliberately left alone.
