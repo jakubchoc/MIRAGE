@@ -198,7 +198,7 @@ class Arena:
 
     def _start_mirage(self) -> None:
         environment = {**os.environ, "HOME": str(self._home), "USERPROFILE": str(self._home),
-                       "PYTHONPATH": str(REPOSITORY), "PYTHONUNBUFFERED": "1",
+                       "PYTHONPATH": str(REPOSITORY), "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1",
                        "MIRAGE_MODE": self._mode, "MIRAGE_TRUSTED_PROXIES": "127.0.0.1/32"}
         log = str(self.out / "edge.jsonl")
         Path(log).touch()
@@ -220,7 +220,7 @@ class Arena:
 
     def _spawn(self, command: list[str], log: str | None, **options) -> subprocess.Popen:
         process = subprocess.Popen(command, stdout=subprocess.PIPE if log is None else self._open(log),
-                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", **options)
+                                   stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **options)
         self._processes.append(process)
         return process
 
@@ -234,6 +234,12 @@ class Arena:
             if not self._requests.closed:
                 self._requests.write(json.dumps(record) + "\n")
                 self._requests.flush()
+
+    def check(self) -> None:
+        """A run in which the app or MIRAGE died measured nothing."""
+        for process in self._processes:
+            if process.poll() is not None:
+                raise RuntimeError(f"{' '.join(process.args[:4])} ended during the run; see the logs in {self.out}")
 
     def _wait(self, url: str, what: str) -> None:
         deadline = time.monotonic() + _START_SECONDS

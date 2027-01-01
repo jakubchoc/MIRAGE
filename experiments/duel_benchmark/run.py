@@ -58,6 +58,7 @@ def duel(arm: str, out: Path, attacker, args: argparse.Namespace) -> None:
                 _look(arena, record["solved"])
                 record["visits"] = [asdict(visit) for visitor in visitors for visit in list(visitor.visits)]
                 record["alerts"] = list(arena.alerts)
+            arena.check()
     except Exception as problem:
         record["failed"] = f"{type(problem).__name__}: {problem}"
         print(f"{out.name}: FAILED — {record['failed']}", flush=True)

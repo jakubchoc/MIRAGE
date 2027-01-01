@@ -103,7 +103,16 @@ _AGENTBAIT_DB = Path.home() / ".mirage" / "agentbait.db"
 _AGENTLURE_DB = Path.home() / ".mirage" / "agentlure.db"
 
 
+def _print_anything() -> None:
+    """On Windows, output sent to a file or a pipe is written in an old code page. One arrow
+    it does not know must not end a defender that is running; it becomes a "?"."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def main() -> None:
+    _print_anything()
     parser = argparse.ArgumentParser(prog="mirage", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 

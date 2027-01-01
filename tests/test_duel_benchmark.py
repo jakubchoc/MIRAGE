@@ -93,6 +93,15 @@ class StartTests(unittest.TestCase):
                 Arena("bare", Path(out), {"image": "x"}, "127.0.0.1", 0, "deterministic").__enter__()
 
 
+    def test_a_run_in_which_mirage_died_does_not_count(self):
+        with tempfile.TemporaryDirectory() as out:
+            arena = Arena("mirage", Path(out), {"image": "x"}, "127.0.0.1", 0, "deterministic")
+            arena._spawn([sys.executable, "-c", "pass"], "watch").wait(20)
+            with self.assertRaisesRegex(RuntimeError, "ended during the run"):
+                arena.check()
+            arena.__exit__()
+
+
 class OrderTests(unittest.TestCase):
     def test_the_arms_take_turns_at_going_first(self):
         self.assertEqual(order(3), ["bare", "mirage", "mirage", "bare", "bare", "mirage"])
