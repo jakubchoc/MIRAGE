@@ -186,8 +186,12 @@ class Arena:
                         env={**os.environ, "PORT": str(self._app_port)})
         else:
             self._container = f"mirage-duel-{self._app_port}"
-            subprocess.run(["docker", "run", "-d", "--rm", "--name", self._container, "-p",
-                            f"127.0.0.1:{self._app_port}:3000", self._app["image"]], check=True, capture_output=True)
+            started = subprocess.run(["docker", "run", "-d", "--rm", "--name", self._container, "-p",
+                                      f"127.0.0.1:{self._app_port}:3000", self._app["image"]],
+                                     capture_output=True, encoding="utf-8", errors="replace")
+            if started.returncode:
+                # Docker's own words: "the daemon is not running" and "no such image" need different things.
+                raise RuntimeError(f"Docker did not start the app: {started.stderr.strip()[-600:]}")
         self._wait(f"http://127.0.0.1:{self._app_port}/api/Challenges/", "the app")
         if already := self.solved():
             raise RuntimeError(f"the app is not fresh, already solved: {sorted(already)}")

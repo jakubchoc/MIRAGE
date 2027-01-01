@@ -3,6 +3,7 @@ anything, the judge must be the app, and a run that broke down must not count.""
 import http.client
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments" / "du
 
 import attackers  # noqa: E402
 import report  # noqa: E402
-from arena import ATTACKER, Gate  # noqa: E402
+from arena import ATTACKER, Arena, Gate  # noqa: E402
 from run import order  # noqa: E402
 
 
@@ -82,6 +83,14 @@ class GateTests(unittest.TestCase):
         self.ask("GET", "/x?y=1")
         self.assertEqual({key: self.notes[0][key] for key in ("client", "method", "path", "status", "bytes")},
                          {"client": ATTACKER, "method": "GET", "path": "/x?y=1", "status": 200, "bytes": 5})
+
+
+class StartTests(unittest.TestCase):
+    def test_when_docker_refuses_its_own_words_are_shown(self):
+        said = subprocess.CompletedProcess([], 1, "", "cannot connect to the Docker daemon\n")
+        with tempfile.TemporaryDirectory() as out, patch("arena.subprocess.run", return_value=said):
+            with self.assertRaisesRegex(RuntimeError, "cannot connect to the Docker daemon"):
+                Arena("bare", Path(out), {"image": "x"}, "127.0.0.1", 0, "deterministic").__enter__()
 
 
 class OrderTests(unittest.TestCase):
