@@ -1,11 +1,17 @@
 # Knowledge watermarking — recon→exploit linkage
 
-> **Status: v0 built.** `mirage/watermark.py` mints the per-session marks and
-> detects a carried mark (`Watermarker`, `LinkageStore`); `python -m mirage
-> watermark` shows it; `trap.py` serves a session its marked recon surface and
-> catches the link live. Still pending: integration with a **real edge**, so the
-> marks are woven into the defended app's own responses rather than the trap's
-> stand-in internal-API index. The honest prior-art position below is unchanged.
+> **Status.** Two things are built, and they differ in what they can link:
+>
+> - **Planted addresses** (always on). The edge hides an *invented* address, and a
+>   reference value in JSON, in the answers a flagged session gets
+>   (`mirage/watermark.py`). They lead nowhere in your app: whoever uses one from another
+>   session gets an answer that says nothing, and is linked. An attacker who ignores
+>   them and goes for a real address is **not** linked.
+> - **Aliases of real addresses** (experimental, **off** unless you switch it on). A
+>   flagged session sees real addresses under names of its own, and the edge leads each
+>   back to the real one (`mirage/aliases.py`). See
+>   [Aliases of real addresses](#aliases-of-real-addresses), including why you may not
+>   want it.
 
 ## The idea
 
@@ -33,15 +39,11 @@ exist only on your server.
 
 ## Mechanism (v0)
 
-1. **Watermark only the recon-only surface** — never anything a normal user
-   reaches by clicking or sharing a link:
-   - API endpoint and parameter names exposed in JS bundles and source maps
-   - hidden form fields and object IDs
-   - error strings, HTML comments, `robots.txt` / sitemap entries
-
-   Watermarked names must stay **app-native** — reuse the `appmodel` grammar, the
-   same way `decoy.py` does — so a marked name is indistinguishable from a real
-   one.
+1. **Mark only what recon finds**, never anything a normal user reaches by clicking or
+   sharing a link: comments, inert elements, a field in a JSON answer. A planted
+   address starts with your app's own API prefix when `--learn` has shown one.
+   Script bundles, source maps, `robots.txt` and sitemaps are left alone, because
+   caches keep them.
 
 2. **A random mark, looked up.** Each attack gets its own random marks
    ([`variety.py`](../mirage/variety.py)). Their length and alphabet, the path or field
@@ -51,17 +53,66 @@ exist only on your server.
    store what we gave to whom and recognise a mark by finding it there, not by its look.
    The `session_key` is a cookie or an address; it defines what a "session" is.
 
-3. **Resolution.** A watermarked alias routes to the real handler, so the app
-   keeps working; every hit is logged as `(mark → origin session)` in a linkage
-   table (SQLite, like the rest of the store).
+3. **Storage.** What was given to which session is kept in SQLite
+   (`~/.mirage/watermarks.db`), like the rest of the store.
 
 4. **Detection event.** A request whose mark belongs to a *different* session
    than the current one means knowledge was carried across identities → link the
-   two sessions as one actor, with the recon session's full timeline attached.
+   two sessions as one actor. Today the edge prints it (`MARK REUSED`); it is not yet
+   in the console, and nothing acts on it by itself.
+
+## Aliases of real addresses
+
+A flagged session is given `/api/real/orders` as, say, `/api/real/7f0c…`. The edge turns
+that back into `/api/real/orders` before anything else happens, so the app answers as
+always and every rule of MIRAGE (a closed path, the log, the search for holes) works with
+the real address. If the name comes from another session, that one is linked to the
+session it was given to.
+
+```bash
+python -m mirage edge --upstream http://127.0.0.1:3000 --alias /api/    # or MIRAGE_ALIAS_PATHS
+```
+
+| Question | Decision |
+|---|---|
+| **Which addresses?** | Only under the paths you name, never the whole site. |
+| **Where in an answer?** | JSON values, `data-` attributes and HTML comments: what a script or a reader of the source finds. |
+| **Shared links** | Links, forms and anything else that ends up in the address bar are never renamed. A person could pass such an address on, and whoever opened it would be taken for the attacker. |
+| **Caching** | A renamed answer is `no-store`. Cacheable files (scripts, styles) are never touched. |
+| **An address that is also somewhere we do not touch** (a script in the page, a sentence, part of a longer address) | It keeps its real name everywhere in that answer. Two names side by side would give the scheme away and gain nothing. |
+| **What he already knows** | An address he asked for or was shown before he was flagged keeps its name. |
+| **What he sent himself** | Gets no name, or he could have us make one for an address of his choice. |
+| **Apps that build addresses in JavaScript** | Left alone. `base + "/orders"` cannot be renamed safely, and a changed script would fail its integrity check. |
+| **Expiry** | A name works for `MIRAGE_WATERMARK_TTL_DAYS` after it was last given out (90 days), also after a restart. After that, or once aliases are switched off, it is an unknown address to your app. |
+| **What the name looks like** | Only the last part changes, to something random that says nothing of the real one. Its form is thrown anew for every session. |
+| **Everyone who is not flagged** | Gets every byte as the app sent it. |
+
+### Reasons not to use it
+
+- **It covers little in many apps.** A single-page app has all its addresses in the script
+  bundle, which everyone can read and we do not change. There this links almost nobody.
+- **Addresses can be guessed.** Someone who tries `/api/orders` because everybody has one
+  needs nothing we gave him.
+- **Two sessions compared show it.** The same answer with two different names in it says
+  that someone is renaming. He learns that he was flagged, and can then ignore what
+  differs. We claim no resistance to this.
+- **The app can give the real name away**: in an error text, a redirect, or an answer
+  to someone who is not flagged.
+- **A rule in front of MIRAGE sees the other name.** If nginx or Cloudflare refuses
+  `/api/admin` by its exact address, a name for it would pass. Rules for a whole part of
+  the site (`/api/internal/`) go on working, as only the last part changes. Do not
+  name paths here that something in front of MIRAGE protects address by address.
+- **A visitor flagged by mistake** may find something broken: a script that compares an
+  address with a fixed text, or signs it.
+
+It is worth trying where the answers of the server itself tell of addresses that no
+script mentions: an API that links its own resources, server-made pages, comments left
+in them. Whether it links real attackers more often than the planted addresses do has not
+been measured.
 
 ## The hard constraints — solve these first
 
-These are the reasons this is a design doc and not yet code.
+They decided what was built and what was left out.
 
 - **CDN / Cloudflare caching is the killer.** If per-session content is a static
   JS bundle and a CDN caches one session's copy, every visitor is served session
@@ -123,11 +174,15 @@ or any use beyond this personal open-source project.
 ## Test plan
 
 - **Unit:** mark determinism (same session → same surface on revisit), uniqueness
-  across sessions, no collision, resolution to the real handler.
+  across sessions, no collision, resolution to the real handler. Done
+  (`tests/test_watermark.py`, `tests/test_aliases.py`).
+- **Through the whole edge:** recon from one address, the exploit from another through a
+  real address, linked; ordinary visitors get identical answers. Done
+  (`tests/test_aliases.py`), with a scripted attacker.
 - **Lab (the real proof):** an ARTEX recon session from identity A, then an
   exploit from identity B (new IP/UA) → **must link A→B**. Benign Playwright
   users who share links and reload cached pages → **must not link** (the
-  false-positive test that matters most).
+  false-positive test that matters most). Not done yet.
 
 ## What v0 deliberately does NOT do
 

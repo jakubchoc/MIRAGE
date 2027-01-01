@@ -37,7 +37,9 @@ project, not a detail of style. Do not "simplify" it away.
   a case there.
 - **In the real app's pages, only what cannot show or break.** `mirage/weave.py` adds
   comments, inert elements and one JSON field, never anything that relies on a style or
-  runs. `tests/test_weave.py` guards this.
+  runs. `tests/test_weave.py` guards this. The one exception is `mirage/aliases.py`
+  (real addresses renamed for a flagged client): off unless the operator names the
+  paths, and never in a link, a form or a script.
 - **Known breach still to fix:** the recon page of the standalone `trap.py` demo
   (`/api/internal`, `"service": "internal"`). The edge does not use it. Do not copy it.
 - **Say it honestly:** an agent that refuses every instruction in any content walks

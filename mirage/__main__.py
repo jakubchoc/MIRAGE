@@ -54,6 +54,7 @@ from . import approval, evidence, report
 from . import demo
 from .agentbait import AgentBait
 from .agentlure import AgentLure
+from .aliases import ENV_ALIAS_PATHS, Aliases, prefixes_from
 from .actuator import Actuator
 from .appmodel import learn
 from .phrases import Phrasebook
@@ -181,6 +182,10 @@ def main() -> None:
                           help="who may set CF-Connecting-IP: addresses/ranges of the proxy in front "
                                f"of the edge, or 'none' if clients connect directly (default: ${ENV_TRUSTED_PROXIES}). "
                                "Until this is declared the edge enforces nothing against a client address")
+    edge_cmd.add_argument("--alias", default=None, metavar="PATH[,PATH…]",
+                          help="experimental: show a flagged client the real addresses under these paths, e.g. /api/, "
+                               "under names of his own, and tell when someone else comes back with one "
+                               f"(default: ${ENV_ALIAS_PATHS}; off). Read docs/watermarking.md first")
     edge_cmd.add_argument("--no-enforce", action="store_true",
                           help="ignore directives from the console: never slow a client it decided on")
     edge_cmd.add_argument("--capture-resource", default=None,
@@ -985,6 +990,7 @@ def _edge(args: argparse.Namespace) -> None:
     try:
         retention_days = retention_days_from_env()
         max_body_bytes = max_body_bytes_from_env()
+        renamed = prefixes_from(args.alias if args.alias is not None else os.environ.get(ENV_ALIAS_PATHS))
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     try:
@@ -1008,12 +1014,15 @@ def _edge(args: argparse.Namespace) -> None:
         max_body_bytes=max_body_bytes,
         fake_app=FakeApp(lambda session: watermarker.plant(session, "fake_config"), lure),
         agentlure=lure,
+        aliases=Aliases(watermark_store, renamed) if renamed else None,
         on_link=lambda link, request: print(
-            f"MARK REUSED: {client_address(request)} used a {link.slot} mark given to another session",
+            f"MARK REUSED: {client_address(request)} used a mark ({link.slot}) given to another session",
             flush=True),
     )
     print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")
+    if renamed:
+        print(f"aliases: a flagged client sees real addresses under {', '.join(renamed)} by names of his own")
     if args.log:
         print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
     for line in enforcement:

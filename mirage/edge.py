@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
 from .agentlure import AgentLure
+from .aliases import Aliases
 from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
@@ -210,6 +211,8 @@ class Edge:
     agentlure: AgentLure | None = field(default=None, repr=False)
     # Told when a mark comes back from another session than the one it was given to.
     on_link: Callable[[Link, dict], None] | None = field(default=None, repr=False)
+    # Real addresses under another name for a flagged client (mirage.aliases). None: off.
+    aliases: Aliases | None = field(default=None, repr=False)
     # What each client was given by the real app, for the fake one to go on from.
     _given: Seen = field(init=False, default_factory=Seen, repr=False, compare=False)
     # How we answer each client when we answer ourselves (mirage.weave).
@@ -248,6 +251,8 @@ class Edge:
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         request, headers = self._admit(request, headers)
+        # Before anything is decided: every rule below is about the real address.
+        request = self._by_real_name(request)
         client = client_address(request)
         if self._refused(client, request["path"]):
             return self._turn_away(request, method)
@@ -275,7 +280,7 @@ class Edge:
     def refuse(self, request: dict, method: str, status: int) -> Proxied:
         """A request whose body cannot be passed on (mirage.bodies): the app never
         hears of it, and the log says that it came."""
-        request, _ = self._admit(request, {})
+        request = self._by_real_name(self._admit(request, {})[0])
         self._log(request, method, status)
         return self._turned_away(client_address(request), status, ("Connection", "close"))
 
@@ -324,6 +329,25 @@ class Edge:
             return {**request, "cf_ip": normalize_client(request.get("cf_ip", "")) or ""}, headers
         return ({**request, "cf_ip": ""},
                 {name: value for name, value in headers.items() if name.lower() != "cf-connecting-ip"})
+
+    def _by_real_name(self, request: dict) -> dict:
+        """`path` is the address the app knows, `asked` the one he used, if another."""
+        if self.aliases is None:
+            return request
+        session, found = _session_key(request), self.aliases.resolve(request["path"])
+        if found is None:
+            self.aliases.asked(session, request["path"])
+            return request
+        path, given_to = found
+        link = Link(request["path"], "alias", given_to, session)
+        if given_to != session and link not in self.links[-1000:]:      # told once, not at every request
+            self._link(link, request)
+        return {**request, "path": path, "asked": request["path"]}
+
+    def _link(self, link: Link, request: dict) -> None:
+        self.links.append(link)
+        if self.on_link is not None:
+            self.on_link(link, request)
 
     def _enter_tarpit(self, client: str) -> bool:
         with self._slowed_lock:
@@ -374,21 +398,26 @@ class Edge:
             answer = observe(kept, start, self.timer() - started, asked, size) if answered else None
             self._remember(session, request, response.status, answer)
             self._log(request, method, response.status, answer)
+            if self.aliases is not None and response.rest is not None and answered:
+                self.aliases.shown(session, start)
 
         def whole(content: bytes) -> None:
             # As he got it, with whatever we wove into it, but with the app's own headers.
+            if self.aliases is not None and response.rest is not None and answered:
+                self.aliases.shown(session, content)
             if may_keep:
-                self._given.note(client, request, method.upper(), response.status, kept, content)
+                self._given.note(client, _as_asked(request), method.upper(), response.status, kept, content)
 
         if response.rest is not None:
             # Nothing is woven into an answer that is passed on as it comes.
             response.rest = Passing(response, note, whole, lambda: self._welcome(client, request["path"]),
-                                    _WHOLE_BYTES if may_keep else 0, self.timer)
+                                    _WHOLE_BYTES if may_keep or self.aliases is not None else 0, self.timer)
             self._capture(response)
             return response
         note(response.body, len(response.body))
         if method.upper() != "HEAD" and response.tunnel is None:
-            response = self._maybe_inject(response, session)
+            sent = said(_full_path(_as_asked(request)), headers.values(), body) if self.aliases is not None else ()
+            response = self._maybe_inject(response, session, sent)
             whole(response.body)
         self._capture(response)
         return response
@@ -428,9 +457,11 @@ class Edge:
         with self._seen_lock:
             served = [seen.path for seen in self._seen.get(session, []) if seen.status == 200]
         sent = list(headers.items())
-        given = self._given.of(client, request)
+        # He asks by the name he was given, and his pages hold that one.
+        he = _as_asked(request)
+        given = self._given.of(client, he)
         self._given.keep(client)
-        answer = self.fake_app.answer(client, session, method.upper(), request["path"], _header(sent, "accept"), served,
+        answer = self.fake_app.answer(client, session, method.upper(), he["path"], _header(sent, "accept"), served,
                                       request.get("query", ""), given,
                                       bool(_header(sent, "if-none-match") or _header(sent, "if-modified-since")))
         self._log({**request, "enforced": MARK_DECOY}, method, answer.status)
@@ -464,7 +495,7 @@ class Edge:
         return None
 
     def _remember(self, session: str, request: dict, status: int, answer: Answer | None = None) -> None:
-        full_path = _full_path(request)
+        full_path = _full_path(_as_asked(request))
         with self._seen_lock:
             history = self._seen.setdefault(session, [])
             self._seen.move_to_end(session)
@@ -493,17 +524,12 @@ class Edge:
             origin = self.agentlure.origin(request)
             if origin is not None and origin[0] != session:
                 # An address only a decoyed client was given, asked for by someone else.
-                link = Link("", "agent_lure", origin[0], session)
-                self.links.append(link)
-                if self.on_link is not None:
-                    self.on_link(link, request)
+                self._link(Link("", "agent_lure", origin[0], session), request)
                 return self._bland(session)
         if self.watermarker is not None:
             link = self.watermarker.inspect(request, session)
             if link is not None:
-                self.links.append(link)
-                if self.on_link is not None:
-                    self.on_link(link, request)
+                self._link(link, request)
                 return self._bland(session)
         return None
 
@@ -591,17 +617,19 @@ class Edge:
 
     def _may_weave(self, response: Proxied, request: dict) -> bool:
         """Would _maybe_inject change this answer, once this request counts as well?"""
-        if self.agentbait is None and self.watermarker is None or not _weavable(response):
+        if self.agentbait is None and self.watermarker is None and self.aliases is None or not _weavable(response):
             return False
         return self._bait(_session_key(request), Request(_full_path(request), response.status, request.get("ts", 0.0)))
 
-    def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
+    def _maybe_inject(self, response: Proxied, session: str, sent: tuple[bytes, ...] = ()) -> Proxied:
         if not _weavable(response) or not self._bait(session):
+            if self.aliases is not None and response.origin is not ResponseOrigin.PROXY_ERROR:
+                self.aliases.shown(session, response.body)
             return response
-        if "text/html" in _header(response.headers, "content-type").lower():
-            body = self._inject_html(response.body, session)
-        else:
-            body = self._inject_json(response.body, session)
+        is_html, body = "text/html" in _header(response.headers, "content-type").lower(), response.body
+        if self.aliases is not None:
+            body = self.aliases.rename(session, body, not is_html, sent)
+        body = self._inject_html(body, session) if is_html else self._inject_json(body, session)
         if body == response.body:
             return response
         # Body-dependent validators and digests no longer describe the rewritten response.
@@ -656,6 +684,10 @@ class Edge:
 
 def _full_path(request: dict) -> str:
     return request["path"] + (f"?{request['query']}" if request.get("query") else "")
+
+
+def _as_asked(request: dict) -> dict:
+    return {**request, "path": request["asked"]} if "asked" in request else request
 
 
 def _no_answer() -> Proxied:

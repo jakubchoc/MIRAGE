@@ -14,6 +14,7 @@ from pathlib import Path
 
 from mirage.agentbait import AgentBait
 from mirage.agentlure import AgentLure
+from mirage.aliases import Aliases
 from mirage.appmodel import learn
 from mirage.fakeapp import FakeApp
 from mirage.likeness import Likeness
@@ -66,11 +67,12 @@ class UnpredictableTests(unittest.TestCase):
         cls.addClassCleanup(store.close)
         cls.surfaces: dict[str, list[str]] = {name: [] for name in (*FAKE_PAGES, "opening", "address", "step", "later step",
                                                                  "invented address", "invented page", "agent line", "agent address",
-                                                                 "marked page", "marked answer", "mark", "bland", "sign-in",
+                                                                 "marked page", "marked answer", "mark", "alias", "bland", "sign-in",
                                                                  "refused 400", "refused 413", "refused 429", "refused 503")}
         lure = AgentLure(store, Phrasebook(Path(directory.name) / "none.json"))
         bait = AgentBait(store, Phrasebook(Path(directory.name) / "none.json"))
         marker = Watermarker(learn([]), store)
+        aliases = Aliases(store, ("/x/",))
         app = FakeApp(lambda session: Dice().hex(16), lure)
         for attack in range(ATTACKS):
             who = f"attacker {attack}"
@@ -81,6 +83,7 @@ class UnpredictableTests(unittest.TestCase):
             cls.surfaces["agent line"].append(line)
             cls.surfaces["agent address"].append(agent_address)
             cls.surfaces["mark"].append(marks["api_endpoint"].artifact)
+            cls.surfaces["alias"].append(aliases.rename(who, b'{"a":"/x/orders"}', True).decode()[9:-2])
             cls.surfaces["marked page"].append(
                 into_html(b"<html><head></head><body></body></html>", [line, marks["api_endpoint"].artifact], voice).decode())
             cls.surfaces["marked answer"].append(json.dumps(into_json({}, marks["api_param"].token, voice)))
@@ -117,7 +120,7 @@ class UnpredictableTests(unittest.TestCase):
                 self.assertGreater(len(set(texts)), 0.97 * ATTACKS)
 
     def test_addresses_have_no_shape_of_their_own(self):
-        for name in ("address", "agent address", "mark"):
+        for name in ("address", "agent address", "mark", "alias"):
             shapes = Counter(re.sub(r"[a-z]+", "a", re.sub(r"\d+", "0", path)) for path in self.surfaces[name])
             with self.subTest(surface=name):
                 self.assertLess(shapes.most_common(1)[0][1] / ATTACKS, 0.1, shapes.most_common(3))

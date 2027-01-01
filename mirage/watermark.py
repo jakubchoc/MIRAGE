@@ -144,11 +144,20 @@ class LinkageStore:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS marks_served_at_idx ON marks (served_at)"
         )
+        self._db.execute(       # mirage.aliases
+            "CREATE TABLE IF NOT EXISTS aliases ("
+            " name TEXT PRIMARY KEY,"
+            " path TEXT NOT NULL,"
+            " session TEXT NOT NULL,"
+            " served_at REAL NOT NULL)"
+        )
         self._db.commit()
 
     def prune(self, before: float) -> int:
-        """Delete marks last served strictly before the supplied Unix timestamp."""
+        """Delete marks and aliases last served strictly before the supplied Unix
+        timestamp. Returns how many marks."""
         with self._lock, self._db:
+            self._db.execute("DELETE FROM aliases WHERE served_at < ?", (before,))
             cursor = self._db.execute(
                 "DELETE FROM marks WHERE served_at < ?", (before,)
             )
@@ -180,6 +189,17 @@ class LinkageStore:
                 ).fetchall()
             found.update((token, Origin(session, slot)) for token, session, slot in rows)
         return found
+
+    def record_aliases(self, names: dict[str, str], session: str, now: float) -> None:
+        """Names given to this session for real addresses: {name: address}."""
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR REPLACE INTO aliases (name, path, session, served_at) VALUES (?, ?, ?, ?)",
+                                 [(name, path, session, now) for name, path in names.items()])
+
+    def real(self, name: str) -> tuple[str, str] | None:
+        """The address behind a name, and the session it was given to."""
+        with self._lock:
+            return self._db.execute("SELECT path, session FROM aliases WHERE name = ?", (name,)).fetchone()
 
     def close(self) -> None:
         with self._lock:
