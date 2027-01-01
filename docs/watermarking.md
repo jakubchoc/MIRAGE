@@ -58,8 +58,11 @@ exist only on your server.
 
 4. **Detection event.** A request whose mark belongs to a *different* session
    than the current one means knowledge was carried across identities → link the
-   two sessions as one actor. Today the edge prints it (`MARK REUSED`); it is not yet
-   in the console, and nothing acts on it by itself.
+   two sessions, probably one actor. The edge prints it (`MARK REUSED`) and notes on that
+   log line which address the mark was given to (`mirage/links.py`). The console shows it
+   at both addresses and raises one alert per pair. **Nothing acts on it by itself:** an
+   attacker can send such a link to someone who knows nothing, so nobody is slowed,
+   moved or refused for it.
 
 ## Aliases of real addresses
 

@@ -31,6 +31,7 @@ mirage/                 the package
   variety.py            never the same twice: the random source behind everything we fake
   phrases.py            the lure's wording, written by your model and kept on your server
   seen.py               what each client was given, to be given to him again
+  links.py              who came with something only another client was given
   likeness.py           invents more of your site from the pages he has seen
   visits.py             how busy the fake app keeps each decoyed client
   weave.py              addresses, hidden lines and short answers, different in every attack

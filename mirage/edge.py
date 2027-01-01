@@ -47,6 +47,7 @@ from .detector import classify
 from .directives import MARK_BLOCKED, MARK_DECOY, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
 from .fakeapp import FakeApp
 from .fingerprint import Request
+from .links import MarkNote
 from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
 from .seen import Seen
@@ -183,6 +184,9 @@ class Edge:
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
     _seen: OrderedDict[str, list[Request]] = field(default_factory=OrderedDict)
+    # The last address of a session known by its cookie, so that the log can name it.
+    _clients: OrderedDict[str, str] = field(default_factory=OrderedDict, init=False, repr=False)
+    _clients_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _seen_lock: threading.Lock = field(default_factory=threading.Lock, init=False,
                                        repr=False, compare=False)
     capture_resource: str | None = None
@@ -251,6 +255,7 @@ class Edge:
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         request, headers = self._admit(request, headers)
+        self._met(request)
         # Before anything is decided: every rule below is about the real address.
         request = self._by_real_name(request)
         client = client_address(request)
@@ -339,15 +344,31 @@ class Edge:
             self.aliases.asked(session, request["path"])
             return request
         path, given_to = found
-        link = Link(request["path"], "alias", given_to, session)
-        if given_to != session and link not in self.links[-1000:]:      # told once, not at every request
-            self._link(link, request)
-        return {**request, "path": path, "asked": request["path"]}
+        request = {**request, "path": path, "asked": request["path"]}
+        if given_to != session:
+            self._link(Link(request["asked"], "alias", given_to, session), request)
+        return request
 
     def _link(self, link: Link, request: dict) -> None:
-        self.links.append(link)
-        if self.on_link is not None:
-            self.on_link(link, request)
+        """Every such request is noted in the log; it is said aloud once."""
+        with self._clients_lock:
+            given_to = normalize_client(link.recon_session) or self._clients.get(link.recon_session)
+        if given_to is not None and given_to != normalize_client(client_address(request)):
+            request["carried"] = MarkNote(link.slot, given_to)
+        if link not in self.links[-1000:]:
+            self.links.append(link)
+            if self.on_link is not None:
+                self.on_link(link, request)
+
+    def _met(self, request: dict) -> None:
+        """Remember the address behind a session that is known by its cookie."""
+        session, client = _session_key(request), normalize_client(client_address(request))
+        if session != client and client is not None:
+            with self._clients_lock:
+                self._clients[session] = client
+                self._clients.move_to_end(session)
+                while len(self._clients) > _MAX_SESSIONS:
+                    self._clients.popitem(last=False)
 
     def _enter_tarpit(self, client: str) -> bool:
         with self._slowed_lock:
@@ -519,6 +540,8 @@ class Edge:
             signal = self.agentbait.inspect(request, session)
             if signal is not None:
                 self.agent_signals.append(signal)
+                if signal.cross_identity:
+                    self._link(Link("", "agent_beacon", signal.session_served, session), request)
                 return self._bland(session)
         if self.agentlure is not None:
             origin = self.agentlure.origin(request)
@@ -722,7 +745,10 @@ def _session_key(request: dict) -> str:
     """One session. Behind Cloudflare the real client is in CF-Connecting-IP; a
     real deployment keys on that plus a cookie and JA4. Here: CF ip, else cookie,
     else the peer ip."""
-    return request.get("cf_ip") or request.get("cookie") or request.get("ip", "")
+    cookie = request.get("cookie") or ""
+    if normalize_client(cookie) is not None:
+        cookie = f"cookie {cookie}"     # or he could have a session named after someone else's address
+    return request.get("cf_ip") or cookie or request.get("ip", "")
 
 
 def client_address(request: dict) -> str:

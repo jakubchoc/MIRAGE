@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from .answers import Answer
 
 if TYPE_CHECKING:
+    from .links import MarkNote
     from .visits import FakeNote
 
 SENSITIVE_PATH = re.compile(
@@ -91,6 +92,8 @@ class Request:
     method: str = field(default="", compare=False, repr=False)
     # Set when the edge answered this from the fake app (mirage.visits). No feature reads it.
     fake: FakeNote | None = field(default=None, compare=False, repr=False)
+    # Set when it came with something another client was given (mirage.links). No feature reads it.
+    carried: MarkNote | None = field(default=None, compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

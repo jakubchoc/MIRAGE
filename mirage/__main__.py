@@ -85,6 +85,8 @@ from .edge import (
 from .engine import DEFAULT_WINDOW, Engine
 from .fingerprint import extract_features
 from .ingest import read_all
+from .links import fields as mark_fields
+from .links import links
 from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for, previews_for
@@ -1088,6 +1090,8 @@ def _request_logger(path: str):
             # of the agent lure it was, if any (mirage.visits).
             **({"held": round(request.get("held", 0.0), 2)} if request.get("enforced") == MARK_DECOY else {}),
             **({"lure_step": request["lure_step"]} if request.get("lure_step") else {}),
+            # It came with something another client was given (mirage.links).
+            **mark_fields(request.get("carried")),
             # What the app answered: body size, time taken, names of tell-tale patterns
             # (mirage.answers) — never the body itself.
             **(request["answer"].fields() if isinstance(request.get("answer"), Answer) else {}),
@@ -1154,11 +1158,13 @@ def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,
     row is opened), and raise an alert the moment the responder acts on an actor —
     or an automated client is seen walking the lure."""
     trapped: set[str] = set()
+    linked: set[tuple[str, str]] = set()
     while True:
         incidents = engine.incidents()
         if notifier is not None:
             notifier.announce(incidents)
             _announce_walks(incidents, notifier, trapped)
+            _announce_links(incidents, notifier, linked)
         contexts = context_by_actor(incidents)
         for incident in incidents:
             if incident.detection.verdict.is_attacker:
@@ -1183,6 +1189,18 @@ def _announce_walks(incidents, notifier: Notifier, told: set[str]) -> None:
             notifier.tell(f"TRAPPED {address} — an automated client is {visit.steps} steps into the lure, "
                           f"held {duration(visit.held)} so far. The console keeps count.",
                           "lure_walked", address=address, steps=visit.steps)
+
+
+def _announce_links(incidents, notifier: Notifier, told: set[tuple[str, str]]) -> None:
+    """One alert per pair of addresses; a pair can earn another once it has left the view."""
+    found = {(link.user, link.owner): link for link in links(incidents)}
+    told.intersection_update(found)       # in place: the caller keeps this set
+    for pair, link in found.items():
+        if pair not in told:
+            told.add(pair)
+            notifier.tell(f"LINKED {link.user} came with {link.what()}. Probably the same attacker from another "
+                          "address. Nothing was done because of it.",
+                          "mark_reused", address=link.user, given_to=link.owner)
 
 
 def _known_actors() -> ActorMemory | None:

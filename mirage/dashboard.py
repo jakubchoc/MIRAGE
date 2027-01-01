@@ -28,6 +28,7 @@ from .visits import Visit, duration, visits
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
+from .links import Shared, involving, links
 from .response import Stance
 from .tripwire import Touch
 from .skeptic import Review
@@ -143,14 +144,15 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     campaigns = correlate(incidents)
     campaign_of = labels_by_actor(campaigns)
-    seen = visits(incidents)
+    seen, shared = visits(incidents), links(incidents)
     rows = "".join(
         _incident(incident, index, assessments.get(incident.detection.actor),
                   campaign_of.get(incident.detection.actor),
                   evidence.get(incident.detection.actor),
                   decoy_previews.get(incident.detection.actor),
                   verifications.get(incident.detection.actor), live,
-                  enforcement.get(incident.detection.actor), _visit_of(incident, seen))
+                  enforcement.get(incident.detection.actor), _visit_of(incident, seen),
+                  involving(_address_of(incident), shared))
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
@@ -558,7 +560,7 @@ def _decoyed_panel(decoyed: tuple[Decoyed, ...], csrf_token: str = "",
     busy = {address: f'<span class="clos-effect"><b>Kept busy:</b> {_visit_text(visit)}</span>'
             for address, visit in (seen or {}).items()}
     rows = "".join(
-        f'<div class="clos-row"><span class="clos-txt"><code>{html.escape(entry.address)}</code> '
+        f'<div class="clos"><span class="clos-txt"><code>{html.escape(entry.address)}</code> '
         f'{html.escape(entry.reason)}<span class="clos-effect">since {_clock(entry.since)}, until '
         f'{_clock(entry.until)} UTC, renewed while the attack lasts</span>'
         f'{busy.get(entry.address, "")}</span>'
@@ -746,7 +748,8 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
               campaign: str | None, package: EvidencePackage | None = None,
               decoy_preview: tuple[str, str] | None = None,
               verification: Verification | None = None, live: bool = False,
-              enforcement: Outcome | None = None, visit: Visit | None = None) -> str:
+              enforcement: Outcome | None = None, visit: Visit | None = None,
+              shared: tuple[Shared, ...] = ()) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -756,7 +759,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
     head = f"""
       <tr class="head"{f' onclick="toggle({index})"' if expandable else ''}>
         <td class="caret">{_icon('chevron') if expandable else ''}</td>
-        <td class="actor">{_actor_cell(detection, campaign)}</td>
+        <td class="actor">{_actor_cell(detection, campaign)}{_shared_lines(_address_of(incident), shared)}</td>
         <td><span class="badge {state}">{'Attacker' if verdict.is_attacker else 'Clean'}</span></td>
         <td>
           <div class="conf">
@@ -776,7 +779,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
         {_analyst(assessment, incident.response.label if incident.response else None, verification)}
         {_section("search", "How MIRAGE reached this",
-                  f'<ol class="reasoning">{_reasoning(incident, campaign, verification, enforcement)}</ol>')}
+                  f'<ol class="reasoning">{_reasoning(incident, campaign, verification, enforcement, shared)}</ol>')}
         {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident, enforcement, visit)}</div>')}
         {_decoy_preview_section(decoy_preview)}
         {_section("eye", "What the decoy revealed", _intel(incident))}
@@ -882,8 +885,12 @@ def _response_badge(incident: Incident) -> str:
 
 
 def _visit_of(incident: Incident, seen: dict[str, Visit]) -> Visit | None:
+    return seen.get(_address_of(incident) or "")
+
+
+def _address_of(incident: Incident) -> str | None:
     sources = incident.detection.sources
-    return seen.get(normalize_client(sources[0]) or "") if len(sources) == 1 else None
+    return normalize_client(sources[0]) if len(sources) == 1 else None
 
 
 def _visit_text(visit: Visit) -> str:
@@ -970,7 +977,7 @@ def _step(kind: str, title: str, detail: str) -> str:
 
 def _reasoning(incident: Incident, campaign: str | None,
                verification: Verification | None = None,
-               enforcement: Outcome | None = None) -> str:
+               enforcement: Outcome | None = None, shared: tuple[Shared, ...] = ()) -> str:
     """A plain-language, step-by-step trail of how MIRAGE reached its call — built
     from the real signals the verdict and the analyst reasoned over, never invented."""
     detection = incident.detection
@@ -988,6 +995,9 @@ def _reasoning(incident: Incident, campaign: str | None,
     if campaign:
         steps.append(f"Linked it to other sessions acting the same way (campaign {campaign}) — "
                      "likely one operation, not a lone actor.")
+    steps += [f"{link.user} came with {link.what()} — probably the same attacker from another address. "
+              "Not proof: he can have passed it on. It did not count toward the score, and nothing was done because of it."
+              for link in shared]
     line = "past the 0.50 line, so flagged as an attacker" if verdict.is_attacker else "below the 0.50 line, so left alone"
     steps.append(f"Added the signals up to {verdict.score:.2f} of 1.00 — {line}.")
     if verification is not None:
@@ -1052,6 +1062,19 @@ def _actor_cell(detection, campaign: str | None) -> str:
     origin = f'<div class="origin">{html.escape(detection.source)}</div>' if detection.source else ""
     seen = f'<div class="seen">seen {identity.sightings}×</div>' if identity is not None else ""
     return f"{name}{tag}{_held_tag(detection.requests)}{origin}{seen}"
+
+
+def _shared_lines(address: str | None, shared: tuple[Shared, ...]) -> str:
+    """Under the actor's address, also where the row does not open: the other side of it."""
+    if not shared:
+        return ""
+    first = shared[0]
+    said = (f"used what {first.owner} was given" if address == first.user
+            else f"what he was given came back from {first.user}")
+    more = f" and {len(shared) - 1} more" if len(shared) > 1 else ""
+    why = "; ".join(f"{link.user} came with {link.what()}" for link in shared[:5])
+    return (f'<div class="same" title="{html.escape(why)}. A strong lead, not proof.">'
+            f'{html.escape(said)}{more}</div>')
 
 
 def _held_tag(requests: list[Request]) -> str:
@@ -1204,6 +1227,7 @@ _PAGE = """<!doctype html>
   .actor {{ font-family:var(--font-mono); font-size:13px; font-weight:500; }}
   .actor .seen, .actor .origin {{ font-size:12px; font-weight:400; color:var(--muted-foreground); margin-top:2px; }}
   .actor .seen {{ font-family:var(--font-sans); }}
+  .actor .same {{ font-family:var(--font-sans); font-size:12px; font-weight:500; margin-top:2px; max-width:170px; }}
   .actor .held, .actor .campaign {{ font-family:var(--font-sans); font-size:11px; font-weight:500;
                   margin-left:8px; padding:1px 8px; border-radius:999px; vertical-align:middle;
                   color:var(--foreground); border:1px solid var(--border); }}
