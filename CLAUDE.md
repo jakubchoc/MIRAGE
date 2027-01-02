@@ -40,8 +40,11 @@ project, not a detail of style. Do not "simplify" it away.
   runs. `tests/test_weave.py` guards this. The one exception is `mirage/aliases.py`
   (real addresses renamed for a flagged client): off unless the operator names the
   paths, and never in a link, a form or a script.
-- **Known breach still to fix:** the recon page of the standalone `trap.py` demo
-  (`/api/internal`, `"service": "internal"`). The edge does not use it. Do not copy it.
+- **The standalone `trap.py` demo follows the rule too.** Its stand-in recon surface is
+  served at per-install paths thrown from the install secret (`trap.recon_entries`), not a
+  fixed `/api/internal`, and its JSON shell's field names and order are thrown per session
+  (`Trap._surface_body`) — only the marks inside are worth finding. The edge does not use
+  the demo; keep both free of any fixed attacker-visible path or shell.
 - **Say it honestly:** an agent that refuses every instruction in any content walks
   past. That cannot be prevented; being recognised can.
 

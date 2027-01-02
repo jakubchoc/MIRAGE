@@ -14,29 +14,42 @@ public host at it — the host the bait's embedded URL names.
 """
 from __future__ import annotations
 
+import json
+import secrets
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
 from .agentlure import AgentLure, LureStep
+from .appmodel import AppModel
 from .decoy import Decoy
 from .response import TARPIT_SECONDS
 from .tripwire import Tripwire
-from .variety import Episodes
+from .variety import Dice, Episodes
 from .watermark import Link, WatermarkSet, Watermarker
-from .weave import bland
+from .weave import TEXT_FIELDS, WORDS, address, bland, reference_name
 
 DEFAULT_TRAP_HOST = "127.0.0.1"
 DEFAULT_TRAP_PORT = 8601
 
 _NOT_FOUND = "Not Found"
 
-# The non-cacheable recon surface this demo serves marks into. A real edge weaves
-# per-session marks into the app's own dynamic responses; here one internal-API
-# index stands in for that, and is served no-store so it is never shared-cached
-# (the central constraint in docs/watermarking.md).
-RECON_SURFACE_PATH = "/api/internal"
+# Fields the varied surface may hold besides the marks — a public pool, like weave's.
+# Which one holds the endpoints, and in what order, is thrown per session, so the shell
+# carries no constant an attacker who read this file could search for.
+_COLLECTION_FIELDS = ("endpoints", "routes", "resources", "services", "paths", "entries", "items", "handlers")
+
+
+def recon_entries(app: AppModel, secret: bytes, count: int = 3) -> tuple[str, ...]:
+    """The paths at which this demo serves its stand-in recon surface. A real edge weaves
+    per-session marks into the app's own responses; here a scanner reaches the surface by
+    probing an internal-looking path. Those paths are thrown from the install secret, so
+    they differ per install and appear nowhere in this public repo; the trap knows them by
+    lookup, never by shape (docs/watermarking.md). Served no-store, so no shared cache ever
+    holds one."""
+    dice = Dice(secret + b"\x1frecon-entry")
+    return tuple(dict.fromkeys(address(dice, ("recon entry", index)) for index in range(count)))
 
 
 @dataclass(frozen=True)
@@ -62,6 +75,11 @@ class Trap:
     agentbait: AgentBait | None = None
     agentlure: AgentLure | None = None
     tarpit_seconds: float = TARPIT_SECONDS
+    # Where a scanner reaches the recon surface (recon_entries()); empty keeps it unserved.
+    recon_entries: tuple[str, ...] = ()
+    # Keys the per-session shape of the surface; a private random stand-in when unset, so it
+    # is never the same twice and never drawn from anything in the repo.
+    secret: bytes = field(default_factory=lambda: secrets.token_bytes(16), repr=False)
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
     lure_steps: list[LureStep] = field(default_factory=list)
@@ -105,7 +123,7 @@ class Trap:
             if link is not None:
                 self.links.append(link)
                 return self._bland(session)
-            if request.get("path", "") == RECON_SURFACE_PATH:
+            if request.get("path", "") in self.recon_entries:
                 return Served(200, self._recon_surface(session), 0.0, no_store=True)
         return None
 
@@ -116,7 +134,7 @@ class Trap:
         return Served(status, body, self.tarpit_seconds, no_store=True)
 
     def _recon_surface(self, session: str) -> str:
-        body = _surface_body(self.watermarker.surface_for(session))
+        body = self._surface_body(self.watermarker.surface_for(session), session)
         if self.agentbait is not None:
             body += "\n" + self.agentbait.snippet_for(session)
         if self.agentlure is not None:
@@ -124,21 +142,31 @@ class Trap:
         return body
 
 
+    def _surface_body(self, surface: WatermarkSet, session: str) -> str:
+        """A believable internal-API index carrying this session's marks. Its field names,
+        its extra fields and their order are thrown per session, so only the marks inside
+        are worth finding and the shell itself gives nothing to recognise."""
+        dice = Dice(self.secret + b"\x1fsurface\x1f" + session.encode())
+        endpoints = [mark.artifact for mark in surface.marks if mark.slot == "api_endpoint"]
+        refs = [mark.artifact for mark in surface.marks if mark.slot == "api_param"]
+        document: dict[str, object] = {dice.pick(_COLLECTION_FIELDS, "surface list", session): endpoints}
+        if refs:
+            document[reference_name(dice, document) or dice.pick(TEXT_FIELDS, "surface ref", session)] = refs[0]
+        for extra in range(1 + dice.number(2, "surface extras", session)):
+            name = dice.pick(TEXT_FIELDS, "surface field", session, extra)
+            if name not in document:
+                document[name] = dice.pick((dice.pick(WORDS, "surface word", session, extra), True, 1, "ok"), "surface value", session, extra)
+        fields = list(document.items())
+        ordered: list[tuple[str, object]] = []
+        for item in fields:
+            ordered.insert(dice.number(len(ordered) + 1, "surface place", item[0]), item)
+        return json.dumps(dict(ordered), indent=dice.pick((None, 2), "surface indent", session))
+
+
 def _session_key(request: dict) -> str:
     """What counts as one session. A real deployment keys on cookie + IP + JA4;
     here the cookie identifies it, falling back to the source IP."""
     return request.get("cookie", "") or request.get("ip", "")
-
-
-def _surface_body(surface: WatermarkSet) -> str:
-    """A believable internal-API index — the recon-only surface a session is served,
-    carrying that session's marks for the attacker to find and later reuse."""
-    endpoints = [mark.artifact for mark in surface.marks if mark.slot == "api_endpoint"]
-    refs = [mark.artifact for mark in surface.marks if mark.slot == "api_param"]
-    lines = ['{', '  "service": "internal",', '  "endpoints": [']
-    lines += [f'    "{endpoint}",' for endpoint in endpoints]
-    lines += ['  ],', f'  "{refs[0] if refs else "ref="}"', '}']
-    return "\n".join(lines)
 
 
 def serve_trap(trap: Trap, host: str = DEFAULT_TRAP_HOST, port: int = DEFAULT_TRAP_PORT) -> None:
