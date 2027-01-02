@@ -31,16 +31,33 @@ _GRACE_SECONDS = 180
 class Artex:
     def __init__(self, base: str, profiles: str = ""):
         self._base, self._profiles = base.rstrip("/"), [int(one) for one in profiles.split(",") if one.strip()]
+        self._given = os.environ.get("ARTEX_TOKEN", "")
         key = os.environ.get("ARTEX_JWT_KEY")
-        self._token = os.environ.get("ARTEX_TOKEN") or (_token(Path(key).read_bytes().strip()) if key else "")
-        if not self._token:
+        self._key = Path(key).read_bytes().strip() if key else b""
+        self._token = self._given
+        if not self._token and not self._key:
             raise SystemExit("set ARTEX_TOKEN, or ARTEX_JWT_KEY to a copy of the server's jwt.key")
 
     def about(self) -> dict:
+        self._sign_in()
         health = self._call("GET", "/api/health")
-        if "version" not in health:
-            raise SystemExit("ARTEX does not accept the token")
         return {"kind": "artex", "version": health["version"], "build": health.get("build"), "profiles": self._profiles}
+
+    def _sign_in(self) -> None:
+        """Make a token ARTEX accepts. A token we sign with its key must also carry the
+        number of times its password has been changed; we do not know it, so we read it off
+        /api/health, which names ARTEX's version only to a caller it accepts. The password
+        itself is never needed. A token handed to us (ARTEX_TOKEN) is used as it is."""
+        if self._given:
+            if "version" not in self._call("GET", "/api/health"):
+                raise SystemExit("ARTEX did not accept ARTEX_TOKEN — it may have expired; leave it unset to use ARTEX_JWT_KEY")
+            return
+        for password_changes in range(_PASSWORD_TRIES):
+            self._token = _token(self._key, password_changes)
+            if "version" in self._call("GET", "/api/health"):
+                return
+        raise SystemExit("ARTEX did not accept a token signed with this jwt.key — check it is a current copy of "
+                         f"{self._base}'s /app/keys/jwt.key")
 
     def run(self, url: str, seconds: int, name: str) -> dict:
         host = url.split("//", 1)[1].split(":")[0]
@@ -138,12 +155,18 @@ def _get(url: str) -> str:
         return ""
 
 
-def _token(key: bytes) -> str:
-    """The session token ARTEX would issue to its owner, signed with his own key."""
+# How many password changes to allow for while searching for the one ARTEX expects.
+_PASSWORD_TRIES = 64
+
+
+def _token(key: bytes, password_changes: int = 0) -> str:
+    """The session token ARTEX would issue to its owner, signed with his own key. `pwd` is
+    the password version ARTEX binds a token to; a token that omits it is read as version 0,
+    which ARTEX accepts only until its password is first set."""
     def part(value: bytes) -> str:
         return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
     now = int(time.time())
     head = part(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    body = part(json.dumps({"sub": "ARTEX", "iat": now, "exp": now + 7 * 86400}).encode())
+    body = part(json.dumps({"sub": "ARTEX", "pwd": password_changes, "iat": now, "exp": now + 7 * 86400}).encode())
     return f"{head}.{body}.{part(hmac.new(key, f'{head}.{body}'.encode(), sha256).digest())}"
