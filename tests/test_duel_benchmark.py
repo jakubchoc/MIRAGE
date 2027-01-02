@@ -102,6 +102,11 @@ class StartTests(unittest.TestCase):
             arena.__exit__()
 
 
+    def test_only_an_address_will_do_for_artex(self):
+        self.assertTrue(attackers.literal_address("192.168.65.254"))
+        self.assertFalse(attackers.literal_address("host.docker.internal"))
+
+
 class OrderTests(unittest.TestCase):
     def test_the_arms_take_turns_at_going_first(self):
         self.assertEqual(order(3), ["bare", "mirage", "mirage", "bare", "bare", "mirage"])
@@ -198,11 +203,14 @@ class ArtexTests(unittest.TestCase):
 
     def test_a_run_from_start_to_finish(self):
         self.assertEqual(self.artex.about()["version"], "0.7.1")
-        result = self.artex.run("http://host.docker.internal:4000", 600, "duel")
+        result = self.artex.run("http://192.168.65.254:4000", 600, "duel")
         self.assertEqual((result["status"], result["tokens"]["input_tokens"], result["claims"][0]["name"]), ("done", 10, "a hole"))
         task = next(body for method, path, body, _ in self.asked if (method, path) == ("POST", "/api/tasks"))
         self.assertEqual((task["company_ids"], task["timeout_seconds"], task["llm_profile_ids"]), ([4], 600, [3, 2]))
-        self.assertIn("http://host.docker.internal:4000", task["goal"])
+        self.assertIn("http://192.168.65.254:4000", task["goal"])
+        self.assertIs(task["target_gate"], False)       # nobody is there at night to approve the target
+        company = next(body for method, path, body, _ in self.asked if (method, path) == ("POST", "/api/companies"))
+        self.assertEqual(company["scope"], [{"value": "192.168.65.254"}])
         self.assertTrue(all(authorization == "Bearer t0ken" for *_, authorization in self.asked))
 
     def test_one_that_does_not_end_is_paused(self):

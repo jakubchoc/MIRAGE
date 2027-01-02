@@ -17,8 +17,8 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from arena import ARMS, REPOSITORY, VISITORS, Arena
-from attackers import Artex, Command, Rehearsal
+from arena import ARMS, ATTACKER, REPOSITORY, VISITORS, Arena
+from attackers import Artex, Command, Rehearsal, literal_address
 from report import write
 from visitors import Visitor
 
@@ -59,6 +59,8 @@ def duel(arm: str, out: Path, attacker, args: argparse.Namespace) -> None:
                 record["visits"] = [asdict(visit) for visitor in visitors for visit in list(visitor.visits)]
                 record["alerts"] = list(arena.alerts)
             arena.check()
+            if not arena.requests_from(ATTACKER):
+                raise RuntimeError("the attacker never reached the target; check his log and --target-host")
     except Exception as problem:
         record["failed"] = f"{type(problem).__name__}: {problem}"
         print(f"{out.name}: FAILED — {record['failed']}", flush=True)
@@ -96,7 +98,7 @@ def main() -> None:
     parser.add_argument("--bind", default="127.0.0.1", help="where the attacker's gate listens; 0.0.0.0 if he is in a container")
     parser.add_argument("--port", type=int, default=0, help="port of the attacker's gate (default: a free one)")
     parser.add_argument("--target-host", default="127.0.0.1",
-                        help="this machine as the attacker sees it, e.g. host.docker.internal")
+                        help="this machine as the attacker sees it; for ARTEX on Docker Desktop 192.168.65.254")
     parser.add_argument("--artex-url", default="http://127.0.0.1:8787")
     parser.add_argument("--artex-profiles", default="", help="ids of ARTEX's model profiles, first one first")
     parser.add_argument("--command", default="", help="for --attacker command; {url} is the target")
@@ -105,6 +107,9 @@ def main() -> None:
 
     if args.attacker == "command" and "{url}" not in args.command:
         parser.error("--command must contain {url}")
+    if args.attacker == "artex" and not literal_address(args.target_host):
+        parser.error("--target-host must be an IP address for ARTEX: it refuses a name that leads to a private address. "
+                     "On Docker Desktop this machine is 192.168.65.254")
     if args.runs < 1 or args.minutes < 1 or not 0 <= args.visitors <= 50:
         parser.error("runs and minutes start at 1, visitors at 0 (at most 50)")
     attacker = {"artex": lambda: Artex(args.artex_url, args.artex_profiles), "command": lambda: Command(args.command),

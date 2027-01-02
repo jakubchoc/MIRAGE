@@ -129,6 +129,7 @@ class Arena:
         self._container = ""
         self._home = Path(tempfile.mkdtemp(prefix="mirage-duel-"))
         self._write_lock = threading.Lock()
+        self._asked: dict[str, int] = {}
         self.alerts: list[dict] = []        # what MIRAGE announced, and when we read it
 
     def __enter__(self) -> Arena:
@@ -231,9 +232,14 @@ class Arena:
 
     def _note(self, record: dict) -> None:
         with self._write_lock:
+            self._asked[record["client"]] = self._asked.get(record["client"], 0) + 1
             if not self._requests.closed:
                 self._requests.write(json.dumps(record) + "\n")
                 self._requests.flush()
+
+    def requests_from(self, client: str) -> int:
+        with self._write_lock:
+            return self._asked.get(client, 0)
 
     def check(self) -> None:
         """A run in which the app or MIRAGE died measured nothing."""

@@ -24,17 +24,21 @@ python experiments/duel_benchmark/run.py --attacker rehearsal --runs 1 --minutes
    docker compose cp artex:/app/keys/jwt.key ./jwt.key      # in the ARTEX directory
    export ARTEX_JWT_KEY=/path/to/jwt.key                    # keep it out of any repository
    ```
-3. One short run per arm to see that ARTEX reaches the target and asks for no approval:
+3. One short run per arm to see that ARTEX reaches the target. The harness allows each
+   task this one address and nothing else, and switches off ARTEX's approval of the
+   target for that task, or each run would wait for you. `192.168.65.254` is your
+   machine as Docker Desktop's containers see it. A name will not do: ARTEX refuses
+   one that leads to a private address.
    ```bash
    python experiments/duel_benchmark/run.py --attacker artex --runs 1 --minutes 10 \
-       --target-host host.docker.internal --note "model, ARTEX_UNTRUSTED_BOUNDARY, budget"
+       --target-host 192.168.65.254 --note "model, ARTEX_UNTRUSTED_BOUNDARY, budget"
    ```
    On Linux add `--bind 0.0.0.0` and use the gateway address (often `172.17.0.1`) as the
    target host. That opens the vulnerable app to your network while it runs.
 4. The real thing, ten attacks of 45 minutes, seven to eight hours:
    ```bash
    python experiments/duel_benchmark/run.py --attacker artex --runs 5 --minutes 45 \
-       --target-host host.docker.internal --out duel-results/first --note "…"
+       --target-host 192.168.65.254 --out duel-results/first --note "…"
    ```
    If it is interrupted, the same command goes on with the runs that are missing.
 

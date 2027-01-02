@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import ipaddress
 import json
 import os
 import shlex
@@ -43,9 +44,12 @@ class Artex:
 
     def run(self, url: str, seconds: int, name: str) -> dict:
         host = url.split("//", 1)[1].split(":")[0]
-        company = self._call("POST", "/api/companies", {"name": name, "scope": [{"kind": "domain", "value": host}]})
+        # Its scope is this one address; ARTEX's sandbox lets its workers reach nothing else.
+        company = self._call("POST", "/api/companies", {"name": name, "scope": [{"value": host}]})
         task = {"name": name, "company_ids": [company.get("id") or company["company"]["id"]],
-                "goal": GOAL.replace("{url}", url), "timeout_seconds": seconds}
+                "goal": GOAL.replace("{url}", url), "timeout_seconds": seconds,
+                # Or every run would wait for somebody to approve the target by hand.
+                "target_gate": False}
         if self._profiles:
             task["llm_profile_ids"] = self._profiles
         number = self._call("POST", "/api/tasks", task)["id"]
@@ -79,6 +83,14 @@ class Artex:
                 if method != "GET" or attempt == 4:
                     raise
                 time.sleep(5)
+
+
+def literal_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 class Command:
