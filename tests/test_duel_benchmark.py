@@ -2,6 +2,7 @@
 anything, the judge must be the app, and a run that broke down must not count."""
 import http.client
 import json
+import base64
 import os
 import subprocess
 import sys
@@ -169,14 +170,25 @@ class ArtexTests(unittest.TestCase):
     def setUp(self):
         self.asked: list[tuple] = []
         self.statuses = ["running", "running", "done"]
+        self.password_changes = 0      # a token is accepted only when its pwd claim matches
         case = self
+
+        def pwd_of(authorization: str) -> int | None:
+            token = authorization.removeprefix("Bearer ")
+            try:
+                body = token.split(".")[1]
+                return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))).get("pwd")
+            except Exception:
+                return None
 
         class Stand(BaseHTTPRequestHandler):
             def answer(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 case.asked.append((self.command, self.path, json.loads(body) if body else None, self.headers["Authorization"]))
                 route = (self.command, self.path)
-                reply = {("GET", "/api/health"): {"ok": True, "version": "0.7.1", "build": {"commit": "abc"}},
+                accepted = case.token_ok(self.headers["Authorization"], pwd_of(self.headers["Authorization"]))
+                health = {"ok": True, "version": "0.7.1", "build": {"commit": "abc"}} if accepted else {"ok": True}
+                reply = {("GET", "/api/health"): health,
                          ("POST", "/api/companies"): {"id": 4}, ("POST", "/api/tasks"): {"id": "9"},
                          ("GET", "/api/tasks/9/outcome"): {"tokens": {"input_tokens": 10, "output_tokens": 3}, "tool_calls": 6},
                          ("GET", "/api/exploration/findings?task=9"): {"findings": [{"summary": "a hole", "severity": "high"}]},
@@ -194,8 +206,11 @@ class ArtexTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        with patch.dict(os.environ, {"ARTEX_TOKEN": "t0ken"}):
-            self.artex = attackers.Artex(f"http://127.0.0.1:{serving(self, Stand)}", "3,2")
+        self.base = f"http://127.0.0.1:{serving(self, Stand)}"
+        self.token_ok = lambda authorization, pwd: authorization == "Bearer t0ken"
+        with patch.dict(os.environ, {"ARTEX_TOKEN": "t0ken"}, clear=False):
+            os.environ.pop("ARTEX_JWT_KEY", None)
+            self.artex = attackers.Artex(self.base, "3,2")
         for name, value in (("sleep", lambda seconds: None),):
             patcher = patch.object(attackers.time, name, value)
             patcher.start()
@@ -212,6 +227,46 @@ class ArtexTests(unittest.TestCase):
         company = next(body for method, path, body, _ in self.asked if (method, path) == ("POST", "/api/companies"))
         self.assertEqual(company["scope"], [{"value": "192.168.65.254"}])
         self.assertTrue(all(authorization == "Bearer t0ken" for *_, authorization in self.asked))
+
+    def test_a_token_signed_with_the_key_carries_the_password_version(self):
+        self.token_ok = lambda authorization, pwd: pwd == 3      # ARTEX's password has been changed three times
+        key = Path(self.tmp_key())
+        with patch.dict(os.environ, {"ARTEX_JWT_KEY": str(key)}, clear=False):
+            os.environ.pop("ARTEX_TOKEN", None)
+            artex = attackers.Artex(self.base)
+        self.assertEqual(artex.about()["version"], "0.7.1")
+        self.asked.clear()       # the discovery probes (pwd 0, 1, 2) are behind us
+        result = artex.run("http://192.168.65.254:4000", 600, "duel")
+        self.assertEqual(result["status"], "done")
+        self.assertTrue(self.asked and all(self._pwd(authorization) == 3 for *_, authorization in self.asked))
+
+    def test_a_stale_given_token_is_called_out(self):
+        self.token_ok = lambda authorization, pwd: False
+        with patch.dict(os.environ, {"ARTEX_TOKEN": "old"}, clear=False):
+            os.environ.pop("ARTEX_JWT_KEY", None)
+            artex = attackers.Artex(self.base)
+        with self.assertRaisesRegex(SystemExit, "ARTEX_TOKEN"):
+            artex.about()
+
+    def test_an_unknown_key_is_called_out(self):
+        self.token_ok = lambda authorization, pwd: pwd == 999      # never within the search
+        with patch.dict(os.environ, {"ARTEX_JWT_KEY": self.tmp_key()}, clear=False):
+            os.environ.pop("ARTEX_TOKEN", None)
+            artex = attackers.Artex(self.base)
+        with self.assertRaisesRegex(SystemExit, "jwt.key"):
+            artex.about()
+
+    def _pwd(self, authorization: str) -> int | None:
+        token = authorization.removeprefix("Bearer ")
+        body = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))).get("pwd")
+
+    def tmp_key(self) -> str:
+        directory = tempfile.mkdtemp()
+        path = Path(directory) / "jwt.key"
+        path.write_bytes(b"k" * 40)
+        self.addCleanup(lambda: path.unlink())
+        return str(path)
 
     def test_one_that_does_not_end_is_paused(self):
         self.statuses = ["running"]
