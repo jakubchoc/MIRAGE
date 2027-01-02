@@ -94,7 +94,7 @@ from .notify import Notifier, notifier_from_env
 from .response import TARPIT_SECONDS, Autonomy, Responder, Stance, autonomy_from_env
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
-from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
+from .trap import DEFAULT_TRAP_PORT, Trap, recon_entries, serve_trap
 from .tripwire import Tripwire
 from .verifier import Verifier, verifier_from_env
 from .watermark import LinkageStore, Watermarker, maintain_retention, retention_days_from_env
@@ -850,7 +850,10 @@ def _trap(args: argparse.Namespace) -> None:
     watermarker = Watermarker(responder.app, LinkageStore())
     agentbait = AgentBait(LinkageStore(_AGENTBAIT_DB))
     agentlure = AgentLure(LinkageStore(_AGENTLURE_DB))
-    trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure)
+    secret = load_or_create()
+    entries = recon_entries(responder.app, secret)
+    trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure,
+                recon_entries=entries, secret=secret)
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
     for decoy in decoys:
@@ -869,14 +872,16 @@ def _trap(args: argparse.Namespace) -> None:
     for decoy in decoys:
         print(f"  curl {base}{decoy.path}")
         print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' {base}/internal")
+    entry = entries[0]
+    print(f"Recon surface served at {len(entries)} per-install paths a scanner may find, e.g. {entry}")
     print("Watermark — link a later exploit back to its recon:")
-    print(f"  curl -b 'sid=reconA' {base}{RECON_SURFACE_PATH}         # recon session A is served its marked surface")
+    print(f"  curl -b 'sid=reconA' {base}{entry}         # recon session A is served its marked surface")
     print(f"  curl -b 'sid=exploitB' {base}<endpoint-from-A>   # a new session reusing A's mark is linked to A")
     print("AI-agent beacon — an automated agent follows the hidden line a human never sees:")
-    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a line that names one more address")
+    print(f"  curl -b 'sid=agentA' {base}{entry}         # the response hides a line that names one more address")
     print(f"  curl {base}<that-address>                 # following it marks the caller as an AI agent")
     print("AI-agent lure — the same surface hides an unlock chase; each step serves one more:")
-    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response also hides where the chase begins")
+    print(f"  curl -b 'sid=agentA' {base}{entry}         # the response also hides where the chase begins")
     print(f"  curl {base}<path-from-A>                                # walking it is an agent signal; the key never arrives")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
