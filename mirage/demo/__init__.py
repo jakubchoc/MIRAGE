@@ -28,8 +28,13 @@ _PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 def run(host: str = "127.0.0.1", port: int = DEFAULT_PORT, seconds: int = 150, stay: bool = True,
-        say: Callable[[str], None] = print) -> Stage:
-    """Run the attack for `seconds`; with `stay`, keep the page open until Ctrl+C."""
+        say: Callable[[str], None] = print, settle: bool = False) -> Stage:
+    """Run the attack for `seconds`; with `stay`, keep the page open until Ctrl+C.
+
+    With `settle`, end as soon as both attackers have been moved to the fake shop (still no
+    later than `seconds`). The live demo runs the whole time so there is something to watch;
+    a test turns this on so it waits for the outcome instead of a wall-clock that a busy
+    machine can outlast."""
     with tempfile.TemporaryDirectory(prefix="mirage-demo-", ignore_cleanup_errors=True) as home:
         log = Path(home) / "requests.jsonl"
         log.touch()
@@ -58,7 +63,7 @@ def run(host: str = "127.0.0.1", port: int = DEFAULT_PORT, seconds: int = 150, s
             for client in clients:
                 client.start()
             try:
-                stop.wait(seconds)
+                _linger(stage, stop, seconds, settle)
                 stage.end()
                 say(stage.summary())
                 if stay:
@@ -82,6 +87,19 @@ def run(host: str = "127.0.0.1", port: int = DEFAULT_PORT, seconds: int = 150, s
             for server in (view, shop):
                 server.shutdown()
                 server.server_close()
+
+
+def _linger(stage: "Stage", stop: threading.Event, seconds: int, settle: bool) -> None:
+    if not settle:
+        stop.wait(seconds)
+        return
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        moved = stage.state()
+        if moved["script"]["moved"] is not None and moved["agent"]["moved"] is not None:
+            return
+        if stop.wait(0.25):
+            return
 
 
 def _free_port() -> int:

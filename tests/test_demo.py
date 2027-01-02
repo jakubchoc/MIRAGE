@@ -83,7 +83,8 @@ class StageTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     def test_from_start_to_finish(self):
         said: list[str] = []
-        state = demo.run(port=0, seconds=20, stay=False, say=said.append).state()
+        # End as soon as both attackers are moved, capped well above what a loaded CI box needs.
+        state = demo.run(port=0, seconds=90, stay=False, settle=True, say=said.append).state()
         self.assertTrue(state["over"])
         self.assertIsNotNone(state["script"]["moved"], said)
         self.assertEqual(state["script"]["leaked"], 0)
